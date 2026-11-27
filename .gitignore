@@ -1,0 +1,36 @@
+# Next.js
+.next/
+out/
+build/
+dist/
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv/
+
+# Environment Variables
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Ephemeral storage & database
+*.duckdb
+*.duckdb.wal
+/tmp/
+
+# OS Files
+.DS_Store
+Thumbs.db
