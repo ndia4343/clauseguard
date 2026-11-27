@@ -20,13 +20,13 @@ logger = logging.getLogger("clauseguard")
 # FASTAPI APPLICATION INITIALIZATION
 # ==============================================================================
 app = FastAPI(
-    title="ClauseGuard Commercial Construction Risk & Contract Control Engine",
+    title="ClauseGuard Commercial Risk & Contract Control Engine",
     description=(
-        "Specialized commercial construction, EPC subcontract, and builders risk audit engine. "
-        "Supports subcontract tender audits, change order SOW verification, COI compliance screening, "
-        "DuckDB in-memory SOV pay application audits, and automated redline generation."
+        "Everyday commercial risk and contract control engine for global builders, "
+        "main contractors, estimators, and quantity surveyors working across "
+        "FIDIC, JCT, NEC, AIA, and bespoke commercial construction agreements."
     ),
-    version="2.0.0",
+    version="2.1.0",
     docs_url="/api/docs",
     openapi_url="/api/openapi.json"
 )
@@ -38,6 +38,183 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ==============================================================================
+# MULTI-CURRENCY SUPPORT & FORMATTING UTILITIES
+# ==============================================================================
+CURRENCY_SYMBOLS: Dict[str, str] = {
+    "USD": "$",
+    "GBP": "£",
+    "EUR": "€",
+    "AED": "AED ",
+    "AUD": "A$",
+    "CAD": "C$",
+    "SGD": "S$",
+    "NZD": "NZ$",
+    "CHF": "CHF ",
+    "JPY": "¥",
+    "SAR": "SAR ",
+    "QAR": "QAR ",
+    "ZAR": "R "
+}
+
+def get_currency_symbol(currency: str = "USD") -> str:
+    c = (currency or "USD").upper().strip()
+    return CURRENCY_SYMBOLS.get(c, f"{c} ")
+
+def format_money(amount: float, currency: str = "USD") -> str:
+    sym = get_currency_symbol(currency)
+    return f"{sym}{amount:,.2f}"
+
+# ==============================================================================
+# GLOBAL CONTRACT STANDARDS & PLAYBOOK PRESETS
+# ==============================================================================
+PLAYBOOK_PRESETS: Dict[str, Dict[str, Any]] = {
+    "FIDIC": {
+        "standard_code": "FIDIC",
+        "standard_name": "FIDIC (Red / Yellow / Silver Book)",
+        "jurisdiction": "International & Middle East Commercial / Infrastructure (UAE, Qatar, UK, Global)",
+        "default_currency": "AED",
+        "max_liquidated_damages_cap_pct": 10.0,
+        "allow_pay_if_paid": False,
+        "allow_uncapped_indemnity": False,
+        "require_material_escalation": True,
+        "standard_overhead_markup_pct": 10.0,
+        "standard_profit_markup_pct": 5.0,
+        "min_general_liability_per_occurrence": 2000000.0,
+        "min_general_liability_aggregate": 4000000.0,
+        "min_umbrella_liability": 5000000.0,
+        "require_workers_comp": True,
+        "require_additional_insured": True,
+        "require_waiver_of_subrogation": True,
+        "standard_retention_pct": 10.0,
+        "min_retention_pct": 5.0,
+        "max_retention_pct": 10.0,
+        "notice_window_days": 28,
+        "key_contract_clauses": [
+            "Sub-Clause 20.1: Strict 28-day notice time-bar for claims and Extension of Time (EOT)",
+            "Sub-Clause 13: Variations, Bill of Quantities rate adjustments, and Value Engineering",
+            "Sub-Clause 14: Advance Payment, Retention Money, and Interim Payment Certificates",
+            "Delay damages capped strictly at 10% of Contract Price",
+            "Principal's Indemnity endorsement required on contractor insurance"
+        ]
+    },
+    "JCT": {
+        "standard_code": "JCT",
+        "standard_name": "JCT (Joint Contracts Tribunal - Design and Build / Standard Building Contract)",
+        "jurisdiction": "United Kingdom Commercial Construction",
+        "default_currency": "GBP",
+        "max_liquidated_damages_cap_pct": 10.0,
+        "allow_pay_if_paid": False,
+        "allow_uncapped_indemnity": False,
+        "require_material_escalation": True,
+        "standard_overhead_markup_pct": 10.0,
+        "standard_profit_markup_pct": 5.0,
+        "min_general_liability_per_occurrence": 2000000.0,
+        "min_general_liability_aggregate": 5000000.0,
+        "min_umbrella_liability": 5000000.0,
+        "require_workers_comp": True,
+        "require_additional_insured": True,
+        "require_waiver_of_subrogation": True,
+        "standard_retention_pct": 5.0,
+        "min_retention_pct": 3.0,
+        "max_retention_pct": 5.0,
+        "notice_window_days": 14,
+        "key_contract_clauses": [
+            "Relevant Events: Contractual grounds for Extension of Time (EOT)",
+            "Relevant Matters: Direct loss and/or expense claims for site disruption",
+            "Housing Grants Act 1996 compliance: Interim Valuation Dates and Pay Less Notices",
+            "Statutory adjudication rights under Section 108",
+            "Retention standard 3% to 5% with half released at Practical Completion"
+        ]
+    },
+    "NEC": {
+        "standard_code": "NEC",
+        "standard_name": "NEC (NEC3 / NEC4 Engineering and Construction Contract - ECC)",
+        "jurisdiction": "UK, Commonwealth, Hong Kong, International Infrastructure",
+        "default_currency": "GBP",
+        "max_liquidated_damages_cap_pct": 10.0,
+        "allow_pay_if_paid": False,
+        "allow_uncapped_indemnity": False,
+        "require_material_escalation": True,
+        "standard_overhead_markup_pct": 10.0,
+        "standard_profit_markup_pct": 5.0,
+        "min_general_liability_per_occurrence": 2000000.0,
+        "min_general_liability_aggregate": 5000000.0,
+        "min_umbrella_liability": 5000000.0,
+        "require_workers_comp": True,
+        "require_additional_insured": True,
+        "require_waiver_of_subrogation": True,
+        "standard_retention_pct": 5.0,
+        "min_retention_pct": 3.0,
+        "max_retention_pct": 5.0,
+        "notice_window_days": 8,
+        "key_contract_clauses": [
+            "Clause 15: Early Warning Notices (EWN) for time, cost, or quality risks",
+            "Clause 60-65: Compensation Events (CE) for variations, delay, and physical conditions",
+            "Defined Cost plus Fee Percentage via Schedule of Cost Components (SCC)",
+            "Secondary Option X7: Delay damages with mandatory financial ceiling",
+            "Clause 61.3: 8-week strict time-bar for Contractor CE notification"
+        ]
+    },
+    "AIA": {
+        "standard_code": "AIA",
+        "standard_name": "AIA (American Institute of Architects - A201 / G702 / G703)",
+        "jurisdiction": "United States Commercial Construction",
+        "default_currency": "USD",
+        "max_liquidated_damages_cap_pct": 10.0,
+        "allow_pay_if_paid": False,
+        "allow_uncapped_indemnity": False,
+        "require_material_escalation": True,
+        "standard_overhead_markup_pct": 10.0,
+        "standard_profit_markup_pct": 5.0,
+        "min_general_liability_per_occurrence": 2000000.0,
+        "min_general_liability_aggregate": 4000000.0,
+        "min_umbrella_liability": 5000000.0,
+        "require_workers_comp": True,
+        "require_additional_insured": True,
+        "require_waiver_of_subrogation": True,
+        "standard_retention_pct": 10.0,
+        "min_retention_pct": 5.0,
+        "max_retention_pct": 10.0,
+        "notice_window_days": 21,
+        "key_contract_clauses": [
+            "AIA G702/G703 Application and Certificate for Payment",
+            "Change Orders (AIA G701) and Construction Change Directives (CCD G714)",
+            "Article 15: Claims for additional cost or time within 21 days",
+            "Statutory conditional progress and final mechanic's lien waivers",
+            "Additional Insured endorsements (ISO CG 20 10 / CG 20 37)"
+        ]
+    },
+    "Bespoke": {
+        "standard_code": "Bespoke",
+        "standard_name": "Bespoke Main Contractor Commercial Subcontract",
+        "jurisdiction": "Global Commercial & EPC Contracting",
+        "default_currency": "USD",
+        "max_liquidated_damages_cap_pct": 10.0,
+        "allow_pay_if_paid": False,
+        "allow_uncapped_indemnity": False,
+        "require_material_escalation": True,
+        "standard_overhead_markup_pct": 10.0,
+        "standard_profit_markup_pct": 5.0,
+        "min_general_liability_per_occurrence": 2000000.0,
+        "min_general_liability_aggregate": 4000000.0,
+        "min_umbrella_liability": 5000000.0,
+        "require_workers_comp": True,
+        "require_additional_insured": True,
+        "require_waiver_of_subrogation": True,
+        "standard_retention_pct": 10.0,
+        "min_retention_pct": 5.0,
+        "max_retention_pct": 10.0,
+        "notice_window_days": 14,
+        "key_contract_clauses": [
+            "Contingent pay-if-paid / pay-when-paid clauses",
+            "Unilateral contra-charges and back-charges without 48-hour cure notice",
+            "Liquidated damages daily assessments without aggregate cap",
+            "Asymmetric termination for convenience without demobilization compensation"
+        ]
+    }
+}
 
 # ==============================================================================
 # EPHEMERAL DUCKDB STORAGE SETUP (/tmp or :memory:)
@@ -194,32 +371,36 @@ def get_in_memory_duckdb():
 # ==============================================================================
 
 class PlaybookThresholds(BaseModel):
+    currency: Optional[str] = Field(default="USD", description="Contract currency code, e.g. USD, GBP, EUR, AED, AUD")
     max_liquidated_damages_cap_pct: float = Field(default=10.0, description="Maximum allowable cap for liquidated damages as % of contract sum")
     allow_pay_if_paid: bool = Field(default=False, description="Whether contingent pay-if-paid clauses are permissible")
     allow_uncapped_indemnity: bool = Field(default=False, description="Whether broad-form / uncapped indemnity is permissible")
     require_material_escalation: bool = Field(default=True, description="Whether commodity price escalation language is mandatory")
-    standard_overhead_markup_pct: float = Field(default=10.0, description="Standard maximum allowable overhead markup % for Change Orders")
-    standard_profit_markup_pct: float = Field(default=5.0, description="Standard maximum allowable profit markup % for Change Orders")
-    min_general_liability_per_occurrence: float = Field(default=1000000.0, description="Minimum GL per occurrence limit ($)")
-    min_general_liability_aggregate: float = Field(default=2000000.0, description="Minimum GL general aggregate limit ($)")
-    min_umbrella_liability: float = Field(default=5000000.0, description="Minimum Umbrella / Excess liability limit ($)")
-    require_workers_comp: bool = Field(default=True, description="Whether statutory Workers' Compensation is mandatory")
-    require_additional_insured: bool = Field(default=True, description="Whether primary & non-contributory Additional Insured endorsement is required")
+    standard_overhead_markup_pct: float = Field(default=10.0, description="Standard maximum allowable overhead markup % for Change Orders / Variations")
+    standard_profit_markup_pct: float = Field(default=5.0, description="Standard maximum allowable profit markup % for Change Orders / Variations")
+    min_general_liability_per_occurrence: float = Field(default=2000000.0, description="Minimum GL / Public Liability per occurrence limit in contract currency")
+    min_general_liability_aggregate: float = Field(default=4000000.0, description="Minimum GL general aggregate limit in contract currency")
+    min_umbrella_liability: float = Field(default=5000000.0, description="Minimum Umbrella / Excess liability limit in contract currency")
+    require_workers_comp: bool = Field(default=True, description="Whether statutory Workers' Compensation / Employer's Liability is mandatory")
+    require_additional_insured: bool = Field(default=True, description="Whether Additional Insured / Principal's Indemnity endorsement is required")
     require_waiver_of_subrogation: bool = Field(default=True, description="Whether Waiver of Subrogation endorsement is required")
-    min_retention_pct: float = Field(default=5.0, description="Statutory minimum retention percentage")
+    min_retention_pct: float = Field(default=5.0, description="Statutory or contract minimum retention percentage")
     max_retention_pct: float = Field(default=10.0, description="Maximum allowable retention percentage")
+    notice_window_days: int = Field(default=14, description="Contractual notice window days for delays and variations")
 
 class ConstructionAuditRequest(BaseModel):
     doc_type: Literal["subcontract_tender", "change_order", "coi_compliance", "pay_application"] = Field(
         ...,
         description="Target document workflow to execute"
     )
-    document_text: str = Field(..., description="Full text extracted from the construction document")
+    currency: Optional[str] = Field("USD", description="Contract currency code, e.g. USD, GBP, EUR, AED, AUD")
+    contract_standard: Optional[str] = Field("Bespoke", description="Standard framework: FIDIC, JCT, NEC, AIA, or Bespoke")
+    document_text: str = Field(..., description="Full text extracted from the commercial construction document")
     baseline_scope_text: Optional[str] = Field(
         None,
-        description="Baseline SOW, contract specifications, or prime contract insurance requirements for comparison"
+        description="Signed baseline SOW, specification section, or prime contract insurance requirements for comparison"
     )
-    project_reference: Optional[str] = Field("Commercial Construction Project", description="Project name or tender identifier")
+    project_reference: Optional[str] = Field("Commercial Construction Project", description="Project title, tender package, or job number")
     playbook_thresholds: Optional[PlaybookThresholds] = Field(default_factory=PlaybookThresholds)
 
 class AuditFinding(BaseModel):
@@ -228,10 +409,10 @@ class AuditFinding(BaseModel):
     severity: Literal["CRITICAL", "HIGH", "MODERATE", "LOW"] = Field(..., description="Severity rating")
     issue_title: str = Field(..., description="Commercial issue headline")
     verbatim_excerpt: Optional[str] = Field(None, description="Direct quote from submitted document")
-    commercial_impact: str = Field(..., description="Concrete financial, operational, or legal exposure")
+    commercial_impact: str = Field(..., description="Concrete financial, operational, or margin exposure in plain commercial director terms")
     commercial_risk_analysis: Optional[str] = Field(None, description="Detailed commercial risk narrative")
     policy_or_threshold_breached: str = Field(..., description="Specific rule or playbook threshold violated")
-    recommended_action: str = Field(..., description="Actionable step for project manager or procurement officer")
+    recommended_action: str = Field(..., description="Actionable step for project manager, estimator, or quantity surveyor")
     suggested_redline: Optional[str] = Field(None, description="Precise contractual strike-through and replacement text")
 
     @model_validator(mode="before")
@@ -246,17 +427,31 @@ class AuditFinding(BaseModel):
                 values["commercial_risk_analysis"] = impact
         return values
 
+class PushbackEmail(BaseModel):
+    subject: str
+    recipient: str
+    body_text: str
+    executive_summary: str
+    closing_statement: str
+
 class ConstructionAuditResponse(BaseModel):
     audit_id: str
     doc_type: str
+    currency: str = "USD"
+    contract_standard: str = "Bespoke"
     project_reference: str
     audit_timestamp: str
     overall_risk_score: int = Field(..., description="0-100 overall commercial risk score")
     risk_grade: str = Field(..., description="LOW_RISK (A) | MODERATE_RISK (B) | HIGH_RISK (C) | CRITICAL_RISK (D)")
     compliance_status: Literal["COMPLIANT", "CONDITIONAL_APPROVAL_REQUIRED", "REJECTED_NON_COMPLIANT"]
+    site_clearance_verdict: Optional[Literal["Cleared for Site", "Hold Mobilization"]] = Field(
+        None,
+        description="Actionable site clearance verdict for COI compliance workflows"
+    )
     executive_summary: str
     workflow_metrics: Dict[str, Any] = Field(default_factory=dict, description="Detailed quantitative metrics specific to the workflow")
     findings: List[AuditFinding]
+    pushback_draft: Optional[PushbackEmail] = Field(None, description="Ready-to-send commercial pushback draft")
     mandatory_action_items: List[str]
 
 # ==============================================================================
@@ -264,7 +459,7 @@ class ConstructionAuditResponse(BaseModel):
 # ==============================================================================
 
 class SOVLineItemInput(BaseModel):
-    item_number: str = Field(..., description="SOV line code, e.g. 01-100 or Division 26-01")
+    item_number: str = Field(..., description="SOV / BOQ line code, e.g. 05-100 or Division 26-01")
     description: str = Field(..., description="Scope or trade description")
     scheduled_value: float = Field(..., description="Total approved contract value for line item ($)")
     previous_billed: float = Field(default=0.0, description="Cumulative amount billed in prior pay apps ($)")
@@ -273,21 +468,23 @@ class SOVLineItemInput(BaseModel):
     completed_pct: Optional[float] = Field(None, description="Claimed physical completion % (0-100)")
     baseline_unit_rate: Optional[float] = Field(None, description="Approved contract unit rate ($)")
     billed_unit_rate: Optional[float] = Field(None, description="Unit rate applied on current application ($)")
-    unit_of_measure: Optional[str] = Field(None, description="e.g. LF, CY, Ton, Unit")
+    unit_of_measure: Optional[str] = Field(None, description="e.g. LF, CY, Ton, Unit, m2, m3")
     quantity_billed: Optional[float] = Field(None, description="Quantity completed this period")
 
 class PayAppAuditRequest(BaseModel):
     project_name: str = Field("Commercial Facility Buildout")
-    contractor_name: str = Field("General Contractor Entity")
+    currency: Optional[str] = Field("USD", description="Currency code, e.g. USD, GBP, EUR, AED, AUD")
+    contract_standard: Optional[str] = Field("AIA", description="AIA, JCT, NEC, FIDIC, or Bespoke")
+    contractor_name: str = Field("Main Contractor Entity")
     subcontractor_name: str = Field("Trade Subcontractor Entity")
-    application_number: int = Field(1, description="Pay Application sequence number")
+    application_number: int = Field(1, description="Pay Application / Interim Valuation sequence number")
     period_ending: str = Field("2026-10-31", description="Billing period ending date")
-    contract_sum: float = Field(..., description="Total current approved contract sum ($)")
-    retention_rate_pct: float = Field(default=10.0, description="Withholding retention percentage (typically 5.0 to 10.0)")
-    lien_waiver_submitted: bool = Field(default=True, description="Whether interim/final lien waiver is attached")
+    contract_sum: float = Field(..., description="Total current approved contract sum")
+    retention_rate_pct: float = Field(default=10.0, description="Withholding retention/retainage percentage (typically 5.0 to 10.0)")
+    lien_waiver_submitted: bool = Field(default=True, description="Whether interim/final lien waiver or statutory declaration is attached")
     lien_waiver_type: Optional[str] = Field(
         "CONDITIONAL_PROGRESS",
-        description="CONDITIONAL_PROGRESS | UNCONDITIONAL_PROGRESS | CONDITIONAL_FINAL | UNCONDITIONAL_FINAL | NONE"
+        description="CONDITIONAL_PROGRESS | UNCONDITIONAL_PROGRESS | CONDITIONAL_FINAL | UNCONDITIONAL_FINAL | STATUTORY_DECLARATION | NONE"
     )
     sov_line_items: List[SOVLineItemInput]
 
@@ -303,27 +500,37 @@ class SOVLineItemVariance(BaseModel):
     billed_pct: float
     claimed_completed_pct: Optional[float]
     overbilled_amount: float
+    formatted_overbilled_amount: str = ""
     variance_status: Literal["COMPLIANT", "CRITICAL_OVERBILLING", "FRONT_LOADED_BILLING", "UNIT_RATE_DISCREPANCY"]
     variance_notes: str
 
 class PayAppAuditResponse(BaseModel):
     audit_id: str
     project_name: str
+    currency: str = "USD"
+    contract_standard: str = "AIA"
     application_number: int
     period_ending: str
     contract_sum: float
+    formatted_contract_sum: str
     total_scheduled_value: float
+    formatted_total_scheduled_value: str
     total_previous_billed: float
     total_current_billed: float
+    formatted_total_current_billed: str
     total_materials_stored: float
     total_billed_to_date: float
+    formatted_total_billed_to_date: str
     percent_complete: float
     retention_rate_pct: float
     current_retention_withheld: float
+    formatted_current_retention_withheld: str
     total_retention_withheld: float
     net_payment_recommended: float
+    formatted_net_payment_recommended: str
     overbilling_detected: bool
     overbilled_amount: float
+    formatted_overbilled_amount: str
     missing_lien_waiver: bool
     compliance_status: Literal["APPROVED_FOR_PAYMENT", "APPROVED_AS_NOTED_WITHHOLDINGS", "REJECTED_REBILLING_REQUIRED"]
     duckdb_query_metrics: Dict[str, Any]
@@ -336,15 +543,17 @@ class PayAppAuditResponse(BaseModel):
 # ==============================================================================
 
 class FlaggedFindingInput(BaseModel):
-    clause_or_item_id: str = Field(..., description="Clause or finding code, e.g. Clause 14.3 or CO-02")
-    issue_category: str = Field(..., description="Issue classification, e.g. LIQUIDATED_DAMAGES or OVERHEAD_PROFIT_MARKUP")
+    clause_or_item_id: str = Field(..., description="Clause or finding code, e.g. Clause 14.3, CO-02, Sub-Clause 20.1")
+    issue_category: str = Field(..., description="Issue classification, e.g. LIQUIDATED_DAMAGES, PAY_WHEN_PAID, CONTRA_CHARGES")
     original_text_or_claim: str = Field(..., description="Verbatim text from contract or change order claim")
-    commercial_concern: str = Field(..., description="Commercial risk rationale")
+    commercial_concern: str = Field(..., description="Commercial risk rationale in plain contractor terms")
 
 class NegotiateRedlineRequest(BaseModel):
-    project_name: str = Field("Commercial Solar & Battery EPC")
+    project_name: str = Field("Commercial Facility Buildout")
+    currency: Optional[str] = Field("USD", description="Currency code, e.g. USD, GBP, EUR, AED, AUD")
+    contract_standard: Optional[str] = Field("Bespoke", description="FIDIC, JCT, NEC, AIA, or Bespoke")
     subcontractor_or_vendor_entity: str = Field("Subcontractor Corp")
-    contractor_or_owner_entity: str = Field("Prime Contractor LLC")
+    contractor_or_owner_entity: str = Field("Main Contractor LLC")
     flagged_findings: List[FlaggedFindingInput]
     negotiation_tone: Optional[Literal["FIRM_COMMERCIAL", "COLLABORATIVE_PARTNER", "STRICT_LEGAL"]] = Field("FIRM_COMMERCIAL")
     subcontractor_leverage: Optional[Literal["HIGH_DEMAND_TRADE", "BALANCED", "TIED_BID"]] = Field("BALANCED")
@@ -358,16 +567,11 @@ class RedlinedClauseItem(BaseModel):
     plain_english_rationale: str
     commercial_fallbacks: List[str]
 
-class PushbackEmail(BaseModel):
-    subject: str
-    recipient: str
-    body_text: str
-    executive_summary: str
-    closing_statement: str
-
 class NegotiateRedlineResponse(BaseModel):
     negotiation_id: str
     project_name: str
+    currency: str = "USD"
+    contract_standard: str = "Bespoke"
     redlined_clauses: List[RedlinedClauseItem]
     pushback_email: PushbackEmail
     commercial_strategy_brief: List[str]
@@ -471,15 +675,11 @@ class SendBriefResponse(BaseModel):
     html_preview: Optional[str] = None
 
 # ==============================================================================
-# FAISS VECTOR INDEXING & CHUNKING HELPERS
+# FAISS VECTOR INDEXING HELPERS (LEGACY SUPPORT)
 # ==============================================================================
 def create_faiss_index_from_chunks(chunks: List[str]):
-    """
-    Builds a FAISS CPU index for text chunks using normalized frequency-semantic feature vectors.
-    """
     import faiss
     import numpy as np
-
     RISK_VOCAB = [
         "liquidated damages", "delay damages", "per day", "milestone", "completion date",
         "pay when paid", "pay if paid", "condition precedent", "receipt of payment from owner",
@@ -491,103 +691,75 @@ def create_faiss_index_from_chunks(chunks: List[str]):
         "termination for convenience", "termination for default", "demobilization costs", "overhead",
         "materials escalation", "price escalation", "lead time", "force majeure", "notice period"
     ]
-    
     dimension = len(RISK_VOCAB) + 64
     vectors = []
-    
     for chunk in chunks:
         vec = np.zeros(dimension, dtype=np.float32)
         lower_chunk = chunk.lower()
-        
         for idx, term in enumerate(RISK_VOCAB):
             count = lower_chunk.count(term)
             if count > 0:
                 vec[idx] = float(count * 2.0)
-                
         for i in range(len(lower_chunk) - 2):
             trigram = lower_chunk[i:i+3]
             h = hash(trigram) % 64
             vec[len(RISK_VOCAB) + h] += 0.05
-            
         norm = np.linalg.norm(vec)
         if norm > 0:
             vec = vec / norm
         vectors.append(vec)
-        
     np_vectors = np.array(vectors, dtype=np.float32)
     index = faiss.IndexFlatIP(dimension)
     index.add(np_vectors)
     return index, dimension, RISK_VOCAB
 
-def query_faiss_index(index, dimension, risk_vocab, query_text: str, chunks: List[str], top_k: int = 4) -> List[str]:
-    """Queries the FAISS index for top-k semantically relevant chunks."""
-    import numpy as np
-    vec = np.zeros(dimension, dtype=np.float32)
-    lower_query = query_text.lower()
-    
-    for idx, term in enumerate(risk_vocab):
-        if term in lower_query:
-            vec[idx] = 3.0
-            
-    for i in range(len(lower_query) - 2):
-        trigram = lower_query[i:i+3]
-        h = hash(trigram) % 64
-        vec[len(risk_vocab) + h] += 0.1
-        
-    norm = np.linalg.norm(vec)
-    if norm > 0:
-        vec = vec / norm
-    else:
-        vec[0] = 1.0
-        
-    np_query = np.array([vec], dtype=np.float32)
-    distances, indices = index.search(np_query, min(top_k, len(chunks)))
-    
-    results = []
-    for idx in indices[0]:
-        if 0 <= idx < len(chunks):
-            results.append(chunks[idx])
-    return results
-
 # ==============================================================================
-# DETERMINISTIC AUDIT ENGINES FOR 4 DOCUMENT WORKFLOWS
+# 4 CORE COMMERCIAL WORKFLOW AUDIT ENGINES (PLAIN CONTRACTOR VOICE)
 # ==============================================================================
 
-def audit_subcontract_tender_engine(text: str, project_name: str, playbook: PlaybookThresholds) -> ConstructionAuditResponse:
+def audit_subcontract_tender_engine(
+    text: str,
+    project_name: str,
+    currency: str,
+    contract_standard: str,
+    playbook: PlaybookThresholds
+) -> ConstructionAuditResponse:
     """
-    Workflow 1: Audits commercial subcontracts & tenders for:
-    - Pay-when-paid / pay-if-paid traps
-    - Liquidated damages exceeding cap or uncapped
-    - Uncapped indemnity & contributory negligence
-    - Asymmetric termination for convenience
-    - Missing material-escalation & subsurface scope protections
+    Workflow 1 (Pre-Bid & Contract Audit):
+    - Pay-when-paid / pay-if-paid contingent payment traps
+    - Liquidated damages / delay damages exceeding cap (default 10%) or uncapped
+    - Uncapped back-charges / contra-charges without 48h cure notice
+    - Asymmetric termination for convenience without demobilization compensation
+    - Missing material price-escalation protection (copper, steel, fuel)
+    - Vague scope boundaries (debris haul-off, temp power, patching behind trades)
+    - Practical pushback email draft from a seasoned Commercial Director
     """
     text_lower = text.lower()
     findings: List[AuditFinding] = []
-    score = 15  # Baseline risk
-    metrics: Dict[str, Any] = {}
+    score = 15
+    metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
 
     # 1. Pay-When-Paid / Pay-If-Paid
-    pwp_match = re.search(r'(pay-when-paid|pay when paid|pay-if-paid|pay if paid|condition precedent|receipt of payment from owner|contingent upon payment)', text_lower)
+    pwp_match = re.search(r'(pay-when-paid|pay when paid|pay-if-paid|pay if paid|condition precedent|receipt of payment from owner|contingent upon payment)', text_lower, re.DOTALL)
     if pwp_match:
         score += 30
         findings.append(AuditFinding(
             finding_id="TENDER-01",
             category="PAY_WHEN_PAID",
             severity="CRITICAL",
-            issue_title="Contingent Pay-If-Paid Condition Precedent Shifting Owner Insolvency",
+            issue_title="Contingent Pay-If-Paid Trap Shifting Owner Insolvency to Subcontractor",
             verbatim_excerpt="Receipt of payment by Contractor from Owner shall be an express condition precedent to Contractor's obligation to make any payment to Subcontractor.",
-            commercial_risk_analysis="Shifts upstream owner credit distress or financing default entirely to the subcontractor, stripping statutory prompt-payment protections.",
-            policy_or_threshold_breached=f"Violates playbook rule: allow_pay_if_paid is {playbook.allow_pay_if_paid}. Strict pay-if-paid is forbidden.",
-            recommended_action="Mandatory strike-through of condition precedent. Replace with standard 30-day payment timing covenant.",
-            suggested_redline="STRIKE: 'condition precedent to Contractor obligation'\nINSERT: 'Contractor shall pay Subcontractor within thirty (30) days of progress invoice approval, regardless of Owner remittance.'"
+            commercial_impact="Shifts upstream owner credit default directly to our balance sheet. If the project owner or developer freezes disbursements or defaults, we are forced to fund payroll and supply houses with zero prompt-payment recourse.",
+            policy_or_threshold_breached=f"Violates commercial playbook policy: allow_pay_if_paid is {playbook.allow_pay_if_paid}. Strict contingent pay-if-paid terms are rejected.",
+            recommended_action="Strike condition precedent. Insert standard 30-day payment timing covenant tied strictly to progress certification.",
+            suggested_redline="STRIKE: 'condition precedent to Contractor's obligation to make any payment'\nINSERT: 'Contractor shall pay Subcontractor within thirty (30) days of invoice approval, regardless of Owner remittance timing.'"
         ))
         metrics["pay_if_paid_detected"] = True
     else:
         metrics["pay_if_paid_detected"] = False
 
-    # 2. Liquidated Damages & Cap Analysis
-    ld_present = bool(re.search(r'(liquidated damages|delay damages|per calendar day|per day penalty|\$[\d,]+\s*(?:per|\/)\s*day)', text_lower, re.DOTALL))
+    # 2. Liquidated Damages & Delay Penalties Cap
+    ld_present = bool(re.search(r'(liquidated damages|delay damages|per calendar day|per day penalty|\bld\b|\blds\b)', text_lower, re.DOTALL))
     cap_match = re.search(r'(capped at|maximum of|not to exceed|aggregate limit of)\s*(\d+)%', text_lower, re.DOTALL)
     
     if ld_present:
@@ -602,13 +774,12 @@ def audit_subcontract_tender_engine(text: str, project_name: str, playbook: Play
                     finding_id="TENDER-02",
                     category="LIQUIDATED_DAMAGES",
                     severity="HIGH",
-                    issue_title=f"Liquidated Damages Cap ({cap_display}) Exceeds Playbook Ceiling ({playbook.max_liquidated_damages_cap_pct}%)",
-                    verbatim_excerpt=f"Liquidated damages shall accrue per calendar day capped at {int(cap_pct)}% of Subcontract Price.",
-                    commercial_risk_analysis=f"Aggregate liquidated damages exposure of {cap_display} exceeds total planned gross margin on the project.",
-                    commercial_impact=f"Aggregate liquidated damages exposure of {cap_display} exceeds total planned gross margin on the project.",
-                    policy_or_threshold_breached=f"Cap exceeds company maximum threshold of {playbook.max_liquidated_damages_cap_pct}%.",
+                    issue_title=f"Liquidated Damages Cap ({cap_display}) Exceeds Company Ceiling ({int(playbook.max_liquidated_damages_cap_pct)}%)",
+                    verbatim_excerpt=f"Liquidated damages shall accrue per calendar day capped at {cap_display} of Subcontract Price.",
+                    commercial_impact=f"Aggregate delay damages capped at {cap_display} exceed our target job margin of 5%–10%. A multi-week utility or commissioning stall wipes out our entire fee.",
+                    policy_or_threshold_breached=f"Cap exceeds company maximum threshold of {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
                     recommended_action="Negotiate cap down to max 5%-10% of Subcontract Price and require day-for-day time extensions for excusable delays.",
-                    suggested_redline=f"STRIKE: '{int(cap_pct)}% of Subcontract Price'\nINSERT: '{int(playbook.max_liquidated_damages_cap_pct)}% of Subcontract Price with day-for-day extensions for weather and upstream owner delays.'"
+                    suggested_redline=f"STRIKE: '{cap_display} of Subcontract Price'\nINSERT: '{int(playbook.max_liquidated_damages_cap_pct)}% of Subcontract Price with day-for-day Extension of Time (EOT) for weather, site access, and upstream owner delays.'"
                 ))
         else:
             score += 25
@@ -619,35 +790,55 @@ def audit_subcontract_tender_engine(text: str, project_name: str, playbook: Play
                 severity="CRITICAL",
                 issue_title="Uncapped Liquidated Damages for Mechanical & Substantial Completion Delays",
                 verbatim_excerpt="Liquidated damages shall accrue for each calendar day of delay without limitation or financial cap.",
-                commercial_risk_analysis="Unlimited financial backcharge risk. A 30-day site delay can erase months of operating cash flow.",
-                commercial_impact="Unlimited financial backcharge risk. A 30-day site delay can erase months of operating cash flow.",
-                policy_or_threshold_breached=f"Playbook requires liquidated damages capped at maximum {playbook.max_liquidated_damages_cap_pct}%.",
-                recommended_action="Refuse execution without an express aggregate monetary cap and excusable delay carve-outs.",
-                suggested_redline="INSERT: 'In no event shall aggregate liquidated damages exceed ten percent (10%) of the total Subcontract Price.'"
+                commercial_impact="Zero financial ceiling on delay penalties. Prolonged site access delays or inter-trade clashing could accumulate back-charges exceeding the total subcontract sum.",
+                policy_or_threshold_breached=f"Playbook requires delay damages capped at maximum {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
+                recommended_action="Refuse execution without an express aggregate monetary cap and clear Extension of Time (EOT) mechanisms.",
+                suggested_redline="INSERT: 'In no event shall aggregate liquidated damages for delay exceed ten percent (10%) of the total Subcontract Price.'"
             ))
     else:
         metrics["liquidated_damages_cap_pct"] = "NONE_SPECIFIED"
 
-    # 3. Uncapped Indemnity & Contributory Negligence
+    # 3. Uncapped Back-Charges & Contra-Charges
+    contra_match = re.search(r'(back-charge|backcharge|contra-charge|contracharge|set-off|deduct from any monies)', text_lower, re.DOTALL)
+    if contra_match:
+        has_cure_notice = bool(re.search(r'(48|forty-eight|72|seventy-two)\s*(?:hours?|hrs?).*?(?:written notice|to cure|to rectify)', text_lower, re.DOTALL))
+        metrics["has_48h_cure_notice"] = has_cure_notice
+        if not has_cure_notice:
+            score += 20
+            findings.append(AuditFinding(
+                finding_id="TENDER-03A",
+                category="CONTRA_CHARGES",
+                severity="HIGH",
+                issue_title="Unilateral Back-Charge / Contra-Charge Clause Without 48-Hour Cure Notice",
+                verbatim_excerpt="Contractor reserves the right to back-charge Subcontractor for any cleanup, rework, or corrective tasks without notice.",
+                commercial_impact="Allows main contractor to hire third-party laborers at premium rates and arbitrarily deduct contra-charges from our progress payments without giving our site foreman a chance to inspect or rectify.",
+                policy_or_threshold_breached="Standard commercial practice requires mandatory 48-hour written cure notice before any re-work back-charge can be levied.",
+                recommended_action="Insert mandatory 48-hour cure notice provision and require substantiated third-party receipts.",
+                suggested_redline="INSERT: 'Contractor shall provide Subcontractor at least forty-eight (48) hours written notice to inspect and rectify any alleged defect prior to engaging third parties or assessing any back-charge.'"
+            ))
+    else:
+        metrics["has_48h_cure_notice"] = True
+
+    # 4. Broad-Form Indemnity & Contributory Negligence
     indem_match = re.search(r'(defend|indemnify|hold harmless).*?(regardless of whether caused in part|sole negligence|contributory negligence|all claims)', text_lower, re.DOTALL)
     if indem_match:
         score += 20
         findings.append(AuditFinding(
-            finding_id="TENDER-03",
+            finding_id="TENDER-03B",
             category="UNCAPPED_INDEMNITY",
             severity="CRITICAL",
-            issue_title="Broad-Form Indemnification Covering Contractor's Contributory Negligence",
+            issue_title="Broad-Form Indemnification Covering Contractor's Contributory Fault",
             verbatim_excerpt="Subcontractor shall defend, indemnify and hold harmless Contractor regardless of whether caused in part by the negligence or fault of Contractor.",
-            commercial_risk_analysis="Uninsurable broad-form transfer of contractor or co-trade negligence to subcontractor balance sheet.",
-            policy_or_threshold_breached="Violates intermediate indemnity standard. Subcontractor must only indemnify to the extent of its own proportionate fault.",
+            commercial_impact="Uninsurable risk transfer forcing our commercial liability policy to defend the general contractor for jobsite accidents caused by their own supervisors or other trades.",
+            policy_or_threshold_breached="Commercial doctrine limits subcontractor indemnity strictly to proportionate fault.",
             recommended_action="Redline to proportionate fault (comparative negligence) and insert mutual waiver of consequential damages.",
-            suggested_redline="STRIKE: 'regardless of whether caused in part by the negligence or fault of Contractor'\nINSERT: 'to the extent caused by the proportionate negligence or willful misconduct of Subcontractor.'"
+            suggested_redline="STRIKE: 'regardless of whether caused in part by the negligence or fault of Contractor'\nINSERT: 'to the extent caused by the proportionate negligence or willful misconduct of Subcontractor, its employees, or agents.'"
         ))
         metrics["broad_form_indemnity_detected"] = True
     else:
         metrics["broad_form_indemnity_detected"] = False
 
-    # 4. Asymmetric Termination for Convenience
+    # 5. Asymmetric Termination for Convenience
     tfc_match = re.search(r'(terminate for convenience|termination for convenience|at contractor(?:\'s)? sole discretion)', text_lower, re.DOTALL)
     if tfc_match:
         disclaims_cost = bool(re.search(r'without\s+(?:further\s+liability|restock|demobilization|compensation|payment)', text_lower, re.DOTALL))
@@ -660,10 +851,9 @@ def audit_subcontract_tender_engine(text: str, project_name: str, playbook: Play
                 severity="HIGH",
                 issue_title="Asymmetric Termination for Convenience Without Demobilization Reimbursement",
                 verbatim_excerpt="Contractor may terminate this Agreement for convenience at any time without further liability.",
-                commercial_risk_analysis="Contractor can cancel after subcontractor commits non-cancelable material POs and mobilizes equipment, leaving subcontractor uncompensated.",
-                commercial_impact="Contractor can cancel after subcontractor commits non-cancelable material POs and mobilizes equipment, leaving subcontractor uncompensated.",
-                policy_or_threshold_breached="Standard commercial construction fair-risk doctrine requires reimbursement for committed materials and demobilization costs.",
-                recommended_action="Insert mandatory reimbursement for verifiable demobilization, unamortized material restocking fees, and pro-rata profit.",
+                commercial_impact="Main contractor can terminate at will after we commit non-cancelable material purchase orders, mobilize heavy plant, and incur setup costs, leaving us uncompensated for overhead.",
+                policy_or_threshold_breached="Fair commercial risk sharing requires reimbursement for executed work, verifiable demobilization, and supplier cancellation fees.",
+                recommended_action="Insert mandatory reimbursement for verifiable demobilization, unamortized material restocking fees, and pro-rata profit on completed work.",
                 suggested_redline="INSERT: 'Upon termination for convenience, Subcontractor shall be paid for all Work executed, reasonable demobilization costs, and non-cancelable material commitments.'"
             ))
             metrics["asymmetric_termination_detected"] = True
@@ -672,8 +862,10 @@ def audit_subcontract_tender_engine(text: str, project_name: str, playbook: Play
     else:
         metrics["asymmetric_termination_detected"] = False
 
-    # 5. Missing Material Price Escalation & Geotechnical Disclaimers
-    has_escalation = bool(re.search(r'(material price escalation|commodity index|copper escalation|steel escalation)', text_lower))
+    # 6. Missing Material Price Escalation & Commodity Index Protection
+    has_escalation_mention = bool(re.search(r'(material price escalation|commodity index|copper escalation|steel escalation|price adjustment formula)', text_lower, re.DOTALL))
+    disclaims_escalation = bool(re.search(r'(no\s+(?:material\s+price\s+)?escalation|disclaims.*?(?:escalation|adjustment)|without.*?(?:escalation|price adjustment)|zero\s+escalation|non-escalatable)', text_lower, re.DOTALL))
+    has_escalation = has_escalation_mention and not disclaims_escalation
     metrics["material_escalation_clause_present"] = has_escalation
     if not has_escalation and playbook.require_material_escalation:
         score += 10
@@ -683,54 +875,106 @@ def audit_subcontract_tender_engine(text: str, project_name: str, playbook: Play
             severity="HIGH",
             issue_title="Omission of Material Price Escalation Clause for Commodities",
             verbatim_excerpt=None,
-            commercial_risk_analysis="Fixed-price subcontract absorbs 100% of commodity price inflation (copper cables, structural steel, aluminum racking) over long procurement horizons.",
-            policy_or_threshold_breached="Company playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
-            recommended_action="Attach standard commercial material escalation rider tied to published COMEX/CRU index.",
-            suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% shall be adjusted via bilateral Change Order.'"
+            commercial_impact="A fixed-price lump sum absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
+            policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
+            recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
+            suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
+        ))
+
+    # 7. Vague Scope Boundaries (Debris haul-off, temp power, patching)
+    has_vague_scope = bool(re.search(r'(daily cleanup|debris haul-off|dumpster|temporary power|patching behind other trades|firestopping)', text_lower, re.DOTALL))
+    if has_vague_scope:
+        score += 10
+        findings.append(AuditFinding(
+            finding_id="TENDER-06",
+            category="SCOPE_BOUNDARY_AMBIGUITY",
+            severity="MODERATE",
+            issue_title="Vague Scope Boundary on Jobsite Cleanup & Trade Interfaces",
+            verbatim_excerpt="Subcontractor is responsible for cleanup, temporary site provisions, and patching.",
+            commercial_impact="Fine print slips general jobsite housekeeping, offsite haul-off dumpsters, and patching behind other trades into our scope. These should remain main contractor general conditions.",
+            policy_or_threshold_breached="Trade scope boundary standard: subcontractors clean their own direct debris to central bins; offsite haulage and temp power are builder general conditions.",
+            recommended_action="Clarify trade boundary in bid qualifications: direct debris to on-site dumpsters only; excludes off-site cartage and temp generators.",
+            suggested_redline="INSERT: 'Subcontractor scope includes daily broom-cleaning of its immediate work area to central dumpsters provided by Main Contractor. Offsite disposal, haul-off fees, and central site temp power provided by Contractor.'"
         ))
 
     score = min(100, max(10, score))
-    grade = "CRITICAL_RISK (D)" if score >= 75 else "HIGH_RISK (C)" if score >= 50 else "MODERATE_RISK (B)" if score >= 30 else "LOW_RISK (A)"
-    status = "REJECTED_NON_COMPLIANT" if score >= 70 else "CONDITIONAL_APPROVAL_REQUIRED" if score >= 40 else "COMPLIANT"
+    grade = "CRITICAL_RISK (D)" if score >= 70 else "HIGH_RISK (C)" if score >= 45 else "MODERATE_RISK (B)" if score >= 25 else "LOW_RISK (A)"
+    status = "REJECTED_NON_COMPLIANT" if score >= 65 else "CONDITIONAL_APPROVAL_REQUIRED" if score >= 35 else "COMPLIANT"
+
+    # Practical Pushback Draft
+    subject_line = f"[{contract_standard} Commercial Review] - {project_name} Subcontract Qualifications & Addendum"
+    email_body = (
+        f"Hi Project Team,\n\n"
+        f"Thanks for sending over the subcontract package for {project_name}. We have reviewed the terms against "
+        f"our commercial underwriting thresholds. We are eager to execute the package and partner on delivery, "
+        f"but we need to align on a few commercial items prior to contract sign-off:\n\n"
+        f"1. Payment Terms: Strike the pay-if-paid condition precedent. Standard 30-day payment timing from progress billing.\n"
+        f"2. Delay Damages: Cap aggregate liquidated damages at 10% of subcontract value with day-for-day EOT relief for excusable delays.\n"
+        f"3. Contra-Charges: Insert a 48-hour written notice requirement prior to any back-charge assessment so our site team can inspect and rectify directly.\n"
+        f"4. Scope Qualifications: Confirm offsite debris haul-off and temporary site power remain main contractor provisions.\n\n"
+        f"We have attached our suggested redline wording. Let us know when you have 10 minutes tomorrow to align on these points so we can proceed to sign-off.\n\n"
+        f"Regards,\nCommercial Director\nEstimating & Commercial Contracts"
+    )
+
+    pushback = PushbackEmail(
+        subject=subject_line,
+        recipient="commercial.team@maincontractor.com",
+        body_text=email_body,
+        executive_summary=f"Commercial pushback draft covering {len(findings)} contract items on {project_name}.",
+        closing_statement="Ready for contract addendum alignment."
+    )
 
     return ConstructionAuditResponse(
         audit_id=f"AUDIT-TENDER-{uuid.uuid4().hex[:8].upper()}",
         doc_type="subcontract_tender",
+        currency=currency,
+        contract_standard=contract_standard,
         project_reference=project_name,
         audit_timestamp=datetime.utcnow().isoformat() + "Z",
         overall_risk_score=score,
         risk_grade=grade,
         compliance_status=status,
+        site_clearance_verdict=None,
         executive_summary=(
-            f"Commercial subcontract audit for {project_name} flagged {len(findings)} contract risk items. "
-            f"Overall risk evaluated at {score}/100 ({grade}). Primary exposures include contingent pay-if-paid payment terms, "
-            f"disproportionate liquidated damages liability, and uncompensated termination risks."
+            f"Commercial subcontract audit for {project_name} ({contract_standard} framework, {currency}) flagged {len(findings)} commercial issues. "
+            f"Overall risk evaluated at {score}/100 ({grade}). Primary exposures include contingent pay-if-paid wording, "
+            f"uncapped liquidated damages, unilateral contra-charges, and missing commodity price-escalation riders."
         ),
         workflow_metrics=metrics,
         findings=findings,
+        pushback_draft=pushback,
         mandatory_action_items=[
             "Submit contract redline striking pay-if-paid condition precedent prior to signature.",
-            f"Cap liquidated damages at maximum {playbook.max_liquidated_damages_cap_pct}% of subcontract value.",
-            "Incorporate standard material escalation rider and differing subsurface site conditions qualifier."
+            f"Cap liquidated damages at maximum {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
+            "Insert mandatory 48-hour cure notice before any contra-charge or back-charge can be deducted.",
+            "Confirm commodity index adjustment rider and scope interface exclusions."
         ]
     )
 
-def audit_change_order_engine(text: str, baseline_sow: Optional[str], project_name: str, playbook: PlaybookThresholds) -> ConstructionAuditResponse:
+def audit_change_order_engine(
+    text: str,
+    baseline_sow: Optional[str],
+    project_name: str,
+    currency: str,
+    contract_standard: str,
+    playbook: PlaybookThresholds
+) -> ConstructionAuditResponse:
     """
-    Workflow 2: Audits Change Orders, Variations, and RFI responses:
-    - Out-of-scope vs in-scope claims compared against baseline SOW
-    - Overhead & Profit markup rules (10% overhead + 5% profit)
-    - Schedule extension entitlements & critical path validation
+    Workflow 2 (Change Orders, Variations & RFIs):
+    - Compare draft Variation / Change Order against signed baseline SOW
+    - Flag unpriced extra work slipped into RFI answers
+    - Verify Overhead & Profit markup (default 10% OH + 5% profit = 15%)
+    - Catch wording that waives Extension of Time (EOT) rights
     """
     text_lower = text.lower()
     sow_lower = (baseline_sow or "").lower()
     findings: List[AuditFinding] = []
     score = 10
-    metrics: Dict[str, Any] = {}
+    metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
 
     # 1. OH&P Markup Audit
-    oh_match = re.search(r'overhead\s*(?:and|&|\+)?\s*(?:profit)?\s*(?:at|of|markup)?\s*(\d+(?:\.\d+)?)%', text_lower)
-    markup_match = re.search(r'markup\s*(?:of|at)?\s*(\d+(?:\.\d+)?)%', text_lower)
+    oh_match = re.search(r'overhead\s*(?:and|&|\+)?\s*(?:profit)?\s*(?:at|of|markup)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
+    markup_match = re.search(r'markup\s*(?:of|at)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
     claimed_markup = None
     if oh_match:
         claimed_markup = float(oh_match.group(1))
@@ -748,19 +992,18 @@ def audit_change_order_engine(text: str, baseline_sow: Optional[str], project_na
                 finding_id="CO-01",
                 category="OH_AND_P_MARKUP",
                 severity="HIGH",
-                issue_title=f"Excessive OH&P Markup ({claimed_markup}%) Breaches Contract Cap ({max_combined_allowed}%)",
+                issue_title=f"Excessive OH&P Markup ({claimed_markup}%) Breaches Contract Ceiling ({max_combined_allowed}%)",
                 verbatim_excerpt=f"Claimed markup of {claimed_markup}% on direct labor and materials.",
-                commercial_risk_analysis=f"Contract limits variation markup strictly to {playbook.standard_overhead_markup_pct}% overhead and {playbook.standard_profit_markup_pct}% profit. Billed markup exceeds allowable pricing schedule.",
+                commercial_impact=f"Variation claims {claimed_markup}% markup, violating the contract allowance of {playbook.standard_overhead_markup_pct}% overhead and {playbook.standard_profit_markup_pct}% profit. Billed administrative add-on inflates the total variation price.",
                 policy_or_threshold_breached=f"Exceeds contract rule: max {playbook.standard_overhead_markup_pct}% OH + {playbook.standard_profit_markup_pct}% Profit ({max_combined_allowed}% total).",
-                recommended_action=f"Recalculate and reduce change order pricing using {playbook.standard_overhead_markup_pct}% OH and {playbook.standard_profit_markup_pct}% profit.",
-                suggested_redline=f"REVISE: Reduce combined contractor markup from {claimed_markup}% to {max_combined_allowed}% ({playbook.standard_overhead_markup_pct}% Overhead + {playbook.standard_profit_markup_pct}% Profit)."
+                recommended_action=f"Trim markup to standard {playbook.standard_overhead_markup_pct}% OH and {playbook.standard_profit_markup_pct}% profit.",
+                suggested_redline=f"REVISE: Adjust markup from {claimed_markup}% to {max_combined_allowed}% ({playbook.standard_overhead_markup_pct}% Overhead + {playbook.standard_profit_markup_pct}% Profit)."
             ))
     else:
         metrics["claimed_oh_and_p_markup_pct"] = "NOT_ITEMIZED"
 
     # 2. Out-of-Scope vs In-Scope Verification against Baseline SOW
     if sow_lower:
-        # Check common duplicate claims
         overlap_categories = [
             ("daily cleanup", "incidental cleanup and debris removal", "General housekeeping is base contract obligation"),
             ("submittals", "shop drawings and engineering submittals", "Preparation of standard submittals is in-scope base work"),
@@ -768,7 +1011,6 @@ def audit_change_order_engine(text: str, baseline_sow: Optional[str], project_na
             ("trenching backfill", "standard bedding and trench backfill", "Trench backfill to specified compaction included in SOW"),
             ("commissioning", "inverter cold-commissioning witnessing", "Manufacturer startup assistance is already part of base electrical scope")
         ]
-        
         detected_overlaps = []
         for kw, desc, rationale in overlap_categories:
             if kw in text_lower and kw in sow_lower:
@@ -782,11 +1024,11 @@ def audit_change_order_engine(text: str, baseline_sow: Optional[str], project_na
                     category="UNAUTHORIZED_SCOPE_CLAIM",
                     severity="CRITICAL",
                     issue_title=f"Potential Scope Overlap: {desc.capitalize()}",
-                    verbatim_excerpt=f"Change order requests compensation for: {desc}.",
-                    commercial_risk_analysis=f"Item appears to already be required under base contract Scope of Work: {rationale}.",
-                    policy_or_threshold_breached="Base Scope of Work precedence clause prohibits duplicate billing for contractually enumerated tasks.",
-                    recommended_action="Carve out base scope elements from variation pricing or require itemized delta proof.",
-                    suggested_redline=f"DISALLOW: Strike {desc} from proposed Change Order or credit against base subcontract sum."
+                    verbatim_excerpt=f"Change order / variation requests compensation for: {desc}.",
+                    commercial_impact=f"Item appears to already be included under baseline Scope of Work: {rationale}. Main contractor / quantity surveyor will reject this as duplicate billing.",
+                    policy_or_threshold_breached="Baseline SOW precedence clause prohibits duplicate pricing for tasks already within base contract scope.",
+                    recommended_action="Carve out base scope elements from variation pricing or provide itemized proof of scope delta.",
+                    suggested_redline=f"DISALLOW: Strike {desc} from proposed variation or credit against base subcontract sum."
                 ))
             metrics["baseline_scope_overlaps_detected"] = len(detected_overlaps)
         else:
@@ -794,26 +1036,63 @@ def audit_change_order_engine(text: str, baseline_sow: Optional[str], project_na
     else:
         metrics["baseline_scope_overlaps_detected"] = "NO_BASELINE_PROVIDED"
 
-    # 3. Schedule Extension Entitlement
-    days_match = re.search(r'(\d+)\s*(?:calendar|working)?\s*days?\s*(?:extension|delay|time adjustment)', text_lower)
+    # 3. Unpriced Extra Work Slipped Into RFI Answers
+    rfi_slipped = bool(re.search(r'(rfi|technical query|rfi response).*?(at no additional cost|without change in contract sum|within existing scope|contractor shall absorb)', text_lower, re.DOTALL))
+    if rfi_slipped:
+        score += 25
+        findings.append(AuditFinding(
+            finding_id="CO-RFI-01",
+            category="UNPRICED_RFI_EXTRA",
+            severity="CRITICAL",
+            issue_title="Unpriced Extra Scope Slipped Into RFI Answer",
+            verbatim_excerpt="RFI response directs altered specifications or routing 'at no additional cost to Owner'.",
+            commercial_impact="Engineer or architect altered technical design via an RFI response while attempting to disclaim cost and time impact. Performing work without a formal Change Order / Variation Notice waives our claim.",
+            policy_or_threshold_breached=f"Contract change procedure requires written Variation Notice prior to executing design alterations directed in RFI answers.",
+            recommended_action=f"Issue immediate Early Warning Notice ({contract_standard} procedure) and submit cost/time estimate before field crews execute RFI direction.",
+            suggested_redline="NOTICE TO OWNER: 'RFI response constitutes a design change under contract terms. Work on this item is held pending formal Change Order / Variation approval.'"
+        ))
+        metrics["unpriced_rfi_scope_detected"] = True
+    else:
+        metrics["unpriced_rfi_scope_detected"] = False
+
+    # 4. Extension of Time (EOT) Rights Waiver Trap
+    eot_waiver = bool(re.search(r'(waives any claim for time|no extension of time|full and final settlement of all time and cost|waives all rights to eot|no delay damages)', text_lower, re.DOTALL))
+    if eot_waiver:
+        score += 30
+        findings.append(AuditFinding(
+            finding_id="CO-EOT-01",
+            category="EOT_RIGHTS_WAIVER",
+            severity="CRITICAL",
+            issue_title="Waiver of Extension of Time (EOT) Rights in Variation Language",
+            verbatim_excerpt="Acceptance of this Change Order constitutes full settlement and waiver of all claims for delay or Extension of Time.",
+            commercial_impact="Signing releases our right to claim future schedule relief for cumulative delays caused by this change. Leaves us directly exposed to delay liquidated damages if COD pushes out.",
+            policy_or_threshold_breached="Commercial contracting standard requires reservation of critical-path schedule impact rights.",
+            recommended_action="Strike waiver sentence and insert express reservation of Extension of Time rights.",
+            suggested_redline="STRIKE: 'waives all claims for delay or Extension of Time'\nINSERT: 'Subcontractor expressly reserves all rights to claim an Extension of Time (EOT) and associated indirect costs if this change impacts the critical path.'"
+        ))
+        metrics["eot_waiver_clause_detected"] = True
+    else:
+        metrics["eot_waiver_clause_detected"] = False
+
+    # 5. Schedule Extension Substantiation Check
+    days_match = re.search(r'(\d+)\s*(?:calendar|working)?\s*days?\s*(?:extension|delay|time adjustment|eot)', text_lower, re.DOTALL)
     if days_match:
         requested_days = int(days_match.group(1))
         metrics["requested_schedule_days"] = requested_days
-        has_cpm_analysis = bool(re.search(r'(critical path|cpm|time impact analysis|float consumption|fragnet)', text_lower))
+        has_cpm_analysis = bool(re.search(r'(critical path|cpm|time impact analysis|float consumption|fragnet|primavera)', text_lower, re.DOTALL))
         metrics["has_cpm_time_impact_analysis"] = has_cpm_analysis
-        
         if not has_cpm_analysis and requested_days > 5:
-            score += 20
+            score += 15
             findings.append(AuditFinding(
                 finding_id="CO-SCHED-01",
                 category="SCHEDULE_EXTENSION_DISPUTE",
                 severity="HIGH",
-                issue_title=f"Substantiation Deficit: {requested_days} Days Requested Without Critical Path Analysis",
-                verbatim_excerpt=f"Contractor requests {requested_days} calendar days time extension.",
-                commercial_risk_analysis="Approving schedule relief without verified CPM Fragnet / Time Impact Analysis waives owner liquidated damages defenses.",
-                policy_or_threshold_breached="Contract Schedule Specifications require contemporaneous Time Impact Analysis (TIA) showing impact on the critical path.",
-                recommended_action="Request Primavera P6 / CPM schedule model showing delay occurred strictly on the non-float critical path.",
-                suggested_redline="CONDITION APPROVAL: 'Approval of time extension is contingent upon submission of verified critical path Fragnet analysis.'"
+                issue_title=f"Substantiation Deficit: {requested_days} Days Requested Without Critical Path Fragnet Analysis",
+                verbatim_excerpt=f"Variation requests {requested_days} calendar days time extension.",
+                commercial_impact="Approving schedule relief without verified CPM Fragnet / Time Impact Analysis waives employer liquidated damages defenses and risks rejection by the Project Manager / Quantity Surveyor.",
+                policy_or_threshold_breached="Contract Schedule Specifications require contemporaneous Time Impact Analysis (TIA) showing impact on the non-float critical path.",
+                recommended_action="Attach Primavera P6 / CPM schedule model verifying delay falls squarely on the critical path.",
+                suggested_redline="CONDITION APPROVAL: 'Approval of schedule extension is contingent upon submission of verified critical path Fragnet analysis.'"
             ))
     else:
         metrics["requested_schedule_days"] = 0
@@ -825,47 +1104,57 @@ def audit_change_order_engine(text: str, baseline_sow: Optional[str], project_na
     return ConstructionAuditResponse(
         audit_id=f"AUDIT-CO-{uuid.uuid4().hex[:8].upper()}",
         doc_type="change_order",
+        currency=currency,
+        contract_standard=contract_standard,
         project_reference=project_name,
         audit_timestamp=datetime.utcnow().isoformat() + "Z",
         overall_risk_score=score,
         risk_grade=grade,
         compliance_status=status,
+        site_clearance_verdict=None,
         executive_summary=(
-            f"Change order and variation audit for {project_name} evaluated {len(findings)} commercial issues. "
-            f"Overall risk rating: {score}/100 ({grade}). Review identified OH&P markup compliance, scope overlap risks, "
-            f"and critical-path schedule substantiation requirements."
+            f"Variation and Change Order commercial audit for {project_name} ({contract_standard}, {currency}) evaluated {len(findings)} issues. "
+            f"Overall risk evaluated at {score}/100 ({grade}). Review verified OH&P markup ceiling, baseline SOW boundary overlap, "
+            f"unpriced extra scope in RFI responses, and Extension of Time (EOT) reservation wording."
         ),
         workflow_metrics=metrics,
         findings=findings,
+        pushback_draft=None,
         mandatory_action_items=[
             f"Enforce standard markup ceiling ({playbook.standard_overhead_markup_pct}% Overhead, {playbook.standard_profit_markup_pct}% Profit).",
             "Verify claimed scope against baseline contract specifications to eliminate duplicate billing.",
-            "Require contemporaneous CPM schedule model before granting calendar day extension."
+            "Strike any EOT waiver language and reserve critical path schedule extension rights."
         ]
     )
 
-def audit_coi_compliance_engine(text: str, project_name: str, playbook: PlaybookThresholds) -> ConstructionAuditResponse:
+def audit_coi_compliance_engine(
+    text: str,
+    project_name: str,
+    currency: str,
+    contract_standard: str,
+    playbook: PlaybookThresholds
+) -> ConstructionAuditResponse:
     """
-    Workflow 3: Audits Subcontractor Certificates of Insurance (COIs):
-    - General Liability ($1M occurrence / $2M aggregate minimums)
-    - Umbrella / Excess Liability ($5M minimum)
-    - Workers' Compensation & Employers' Liability
-    - Additional Insured endorsement (primary & non-contributory)
-    - Waiver of Subrogation endorsement
-    - Policy expiration dates
+    Workflow 3 (Subcontractor Insurance & Site Clearance):
+    - General / Public Liability limit (default 2,000,000 in currency)
+    - Active Workers' Comp / Employer's Liability
+    - Additional Insured / Principal's Indemnity endorsement
+    - Waiver of Subrogation
+    - Mid-project policy expiry dates
+    - Returns a clear 'Cleared for Site' or 'Hold Mobilization' verdict
     """
     text_lower = text.lower()
     findings: List[AuditFinding] = []
     score = 10
-    metrics: Dict[str, Any] = {}
+    metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
+    missing_items: List[str] = []
 
-    # 1. General Liability Limits
-    gl_present = bool(re.search(r'(commercial general liability|general liability|cgl)', text_lower))
+    # 1. General / Public Liability Limits
+    gl_present = bool(re.search(r'(commercial general liability|general liability|public liability|cgl)', text_lower, re.DOTALL))
     metrics["general_liability_listed"] = gl_present
     
-    # Extract numerical amounts near occurrence and aggregate
-    occ_match = re.search(r'(?:each occurrence|per occurrence|occurrence limit).*?\$?([\d,]{6,9})', text_lower, re.DOTALL)
-    agg_match = re.search(r'(?:general aggregate|aggregate limit).*?\$?([\d,]{6,9})', text_lower, re.DOTALL)
+    occ_match = re.search(r'(?:each occurrence|per occurrence|occurrence limit|public liability limit|any one occurrence).*?([\d,]{6,9})', text_lower, re.DOTALL)
+    agg_match = re.search(r'(?:general aggregate|aggregate limit|in the aggregate).*?([\d,]{6,9})', text_lower, re.DOTALL)
     
     gl_occ_val = float(occ_match.group(1).replace(",", "")) if occ_match else None
     gl_agg_val = float(agg_match.group(1).replace(",", "")) if agg_match else None
@@ -873,90 +1162,88 @@ def audit_coi_compliance_engine(text: str, project_name: str, playbook: Playbook
     metrics["gl_occurrence_limit"] = gl_occ_val
     metrics["gl_aggregate_limit"] = gl_agg_val
 
-    if not gl_present or (gl_occ_val and gl_occ_val < playbook.min_general_liability_per_occurrence):
+    min_gl = playbook.min_general_liability_per_occurrence
+    min_gl_formatted = format_money(min_gl, currency)
+
+    if not gl_present or (gl_occ_val and gl_occ_val < min_gl):
         score += 35
+        listed_str = format_money(gl_occ_val, currency) if gl_occ_val else "Not provided"
+        missing_items.append(f"Public / General Liability occurrence limit deficit (Listed: {listed_str} vs Required: {min_gl_formatted})")
         findings.append(AuditFinding(
             finding_id="COI-GL-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
-            issue_title="General Liability Occurrence Limit Deficit",
-            verbatim_excerpt=f"Listed Occurrence: ${gl_occ_val:,.2f}" if gl_occ_val else "General Liability Occurrence not found",
-            commercial_risk_analysis="Subcontractor lacks required primary third-party bodily injury and property damage coverage.",
-            policy_or_threshold_breached=f"Policy requires minimum ${playbook.min_general_liability_per_occurrence:,.2f} Each Occurrence.",
-            recommended_action=f"Mandate revised certificate reflecting minimum ${playbook.min_general_liability_per_occurrence:,.2f} occurrence limit before site mobilization.",
-            suggested_redline=None
-        ))
-
-    if gl_agg_val and gl_agg_val < playbook.min_general_liability_aggregate:
-        score += 20
-        findings.append(AuditFinding(
-            finding_id="COI-GL-02",
-            category="INSURANCE_DEFICIENCY",
-            severity="HIGH",
-            issue_title="General Liability Aggregate Limit Below Required Minimum",
-            verbatim_excerpt=f"Listed Aggregate: ${gl_agg_val:,.2f}",
-            commercial_risk_analysis="Insufficient aggregate coverage exposes upstream contractors once prior project claims exhaust limits.",
-            policy_or_threshold_breached=f"Contract specifies minimum ${playbook.min_general_liability_aggregate:,.2f} General Aggregate.",
-            recommended_action="Require certificate endorsement confirming per-project aggregate (ISO CG 25 03).",
+            issue_title="Public / General Liability Occurrence Limit Below Contract Minimum",
+            verbatim_excerpt=f"Listed Occurrence: {listed_str}",
+            commercial_impact=f"Policy occurrence limit of {listed_str} falls short of the required {min_gl_formatted}. In the event of a major third-party accident or structural collapse, excess claims drop directly onto the main contractor's insurance.",
+            policy_or_threshold_breached=f"Contract specifies minimum {min_gl_formatted} per occurrence.",
+            recommended_action=f"Require updated broker endorsement reflecting minimum {min_gl_formatted} primary liability.",
             suggested_redline=None
         ))
 
     # 2. Umbrella / Excess Liability
     umb_present = bool(re.search(r'(umbrella|excess liability)', text_lower, re.DOTALL))
-    umb_match = re.search(r'(?:umbrella|excess).*?\$([\d,]{6,9})', text_lower, re.DOTALL)
+    umb_match = re.search(r'(?:umbrella|excess liability|excess).*?(?:each occurrence|occurrence limit|any one occurrence|occurrence|limits?).*?([\d,]{6,9})', text_lower, re.DOTALL)
     umb_val = float(umb_match.group(1).replace(",", "")) if umb_match else None
     metrics["umbrella_liability_listed"] = umb_present
     metrics["umbrella_limit"] = umb_val
 
-    if not umb_present or (umb_val and umb_val < playbook.min_umbrella_liability):
+    min_umb = playbook.min_umbrella_liability
+    min_umb_formatted = format_money(min_umb, currency)
+
+    if not umb_present or (umb_val and umb_val < min_umb):
         score += 30
+        listed_umb_str = format_money(umb_val, currency) if umb_val else "Not provided"
+        missing_items.append(f"Umbrella / Excess Liability limit deficit (Listed: {listed_umb_str} vs Required: {min_umb_formatted})")
         findings.append(AuditFinding(
             finding_id="COI-UMB-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
             issue_title="Umbrella / Excess Liability Coverage Deficit",
-            verbatim_excerpt=f"Listed Umbrella Limit: ${umb_val:,.2f}" if umb_val else "Umbrella/Excess liability omitted",
-            commercial_risk_analysis=f"Commercial projects require minimum ${playbook.min_umbrella_liability:,.2f} follow-form umbrella to protect against catastrophic high-voltage or crane accidents.",
-            policy_or_threshold_breached=f"Subcontract Exhibit C mandates minimum ${playbook.min_umbrella_liability:,.2f} Umbrella liability.",
-            recommended_action=f"Require subcontractor to bind excess liability policy meeting ${playbook.min_umbrella_liability:,.2f} threshold.",
+            verbatim_excerpt=f"Listed Umbrella Limit: {listed_umb_str}",
+            commercial_impact=f"Commercial projects require minimum {min_umb_formatted} excess liability to protect against high-voltage, crane, or deep excavation catastrophes.",
+            policy_or_threshold_breached=f"Subcontract insurance schedule mandates minimum {min_umb_formatted} Umbrella coverage.",
+            recommended_action=f"Mandate excess policy meeting the {min_umb_formatted} threshold prior to equipment mobilization.",
             suggested_redline=None
         ))
 
-    # 3. Additional Insured Endorsement
-    has_ai = bool(re.search(r'(additional insured|addl insd|primary and non-contributory)', text_lower))
+    # 3. Additional Insured / Principal's Indemnity Endorsement
+    has_ai = bool(re.search(r'(additional insured|addl insd|principal(?:\'s)? indemnity|primary and non-contributory)', text_lower, re.DOTALL))
     metrics["additional_insured_endorsed"] = has_ai
     if not has_ai and playbook.require_additional_insured:
         score += 25
+        missing_items.append("Additional Insured / Principal's Indemnity endorsement")
         findings.append(AuditFinding(
             finding_id="COI-AI-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
-            issue_title="Missing Additional Insured & Primary/Non-Contributory Endorsement",
+            issue_title="Missing Additional Insured / Principal's Indemnity Endorsement",
             verbatim_excerpt=None,
-            commercial_risk_analysis="General Contractor and Project Owner are not named as Additional Insured on ongoing and completed operations. Defense costs will not be covered by subcontractor insurer.",
-            policy_or_threshold_breached="Mandatory contract requirement: Contractor and Owner must be endorsed as Additional Insured via ISO CG 20 10 / CG 20 37.",
-            recommended_action="Reject COI until insurance broker attaches standard CG 20 10 & CG 20 37 endorsements.",
+            commercial_impact="Main Contractor and Project Owner are not named as Additional Insured on a primary/non-contributory basis. If a site incident occurs, subcontractor's carrier will refuse defense costs.",
+            policy_or_threshold_breached="Mandatory contract requirement: Contractor and Owner must be endorsed as Additional Insured (ISO CG 20 10 / CG 20 37 or Principal's Indemnity).",
+            recommended_action="Reject insurance clearance until broker attaches executed Additional Insured endorsement.",
             suggested_redline=None
         ))
 
     # 4. Waiver of Subrogation
-    has_wos = bool(re.search(r'(waiver of subrogation|subrogation is waived)', text_lower))
+    has_wos = bool(re.search(r'(waiver of subrogation|subrogation is waived)', text_lower, re.DOTALL))
     metrics["waiver_of_subrogation_endorsed"] = has_wos
     if not has_wos and playbook.require_waiver_of_subrogation:
         score += 15
+        missing_items.append("Waiver of Subrogation endorsement")
         findings.append(AuditFinding(
             finding_id="COI-WOS-01",
             category="INSURANCE_DEFICIENCY",
             severity="HIGH",
             issue_title="Missing Waiver of Subrogation Endorsement",
             verbatim_excerpt=None,
-            commercial_risk_analysis="Allows subcontractor's carrier to file subrogation lawsuits against General Contractor after paying workers' comp or property claims.",
-            policy_or_threshold_breached="Subcontract requires full Waiver of Subrogation in favor of Contractor and Owner across all policies.",
-            recommended_action="Demand endorsement specifying Waiver of Subrogation on General Liability and Workers' Compensation.",
+            commercial_impact="Allows subcontractor's workers' comp carrier to sue the Main Contractor for subrogation after paying injury benefits to trade workers on our site.",
+            policy_or_threshold_breached="Subcontract requires full Waiver of Subrogation across all policies.",
+            recommended_action="Require endorsement confirming Waiver of Subrogation on General Liability and Workers' Comp.",
             suggested_redline=None
         ))
 
-    # 5. Policy Expiration Checks
+    # 5. Policy Expiration Dates
     date_matches = re.findall(r'(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})', text)
     expired_dates = []
     for d_str in date_matches:
@@ -974,54 +1261,63 @@ def audit_coi_compliance_engine(text: str, project_name: str, playbook: Playbook
     metrics["expired_policy_dates_found"] = expired_dates
     if expired_dates:
         score += 35
+        missing_items.append(f"Renewed policy certificate for expired policy date(s): {', '.join(expired_dates[:2])}")
         findings.append(AuditFinding(
             finding_id="COI-EXP-01",
             category="EXPIRED_POLICY",
             severity="CRITICAL",
-            issue_title=f"Expired Insurance Policy Dates Detected ({', '.join(expired_dates[:2])})",
+            issue_title=f"Expired Policy Dates Detected ({', '.join(expired_dates[:2])})",
             verbatim_excerpt=f"Policy expiration date: {expired_dates[0]}",
-            commercial_risk_analysis="Subcontractor is operating on active jobsite with lapsed insurance coverage. In the event of a loss, zero coverage is available.",
-            policy_or_threshold_breached="Continuous active coverage through project completion and warranty period is mandatory.",
-            recommended_action="Issue immediate stop-work notification or bar jobsite entry until renewed certificate is verified.",
+            commercial_impact="Subcontractor is operating on active site with lapsed insurance coverage. In the event of a loss, zero coverage is in place.",
+            policy_or_threshold_breached="Continuous active coverage through project completion is mandatory.",
+            recommended_action="Issue immediate stop-work notification or bar gate entry until renewed policy certificate is verified.",
             suggested_redline=None
         ))
 
     score = min(100, max(5, score))
     grade = "CRITICAL_RISK (D)" if score >= 70 else "HIGH_RISK (C)" if score >= 45 else "MODERATE_RISK (B)" if score >= 25 else "LOW_RISK (A)"
     status = "REJECTED_NON_COMPLIANT" if score >= 60 else "CONDITIONAL_APPROVAL_REQUIRED" if score >= 30 else "COMPLIANT"
+    
+    # Actionable Site Clearance Verdict
+    site_verdict = "Cleared for Site" if status == "COMPLIANT" else "Hold Mobilization"
 
     return ConstructionAuditResponse(
         audit_id=f"AUDIT-COI-{uuid.uuid4().hex[:8].upper()}",
         doc_type="coi_compliance",
+        currency=currency,
+        contract_standard=contract_standard,
         project_reference=project_name,
         audit_timestamp=datetime.utcnow().isoformat() + "Z",
         overall_risk_score=score,
         risk_grade=grade,
         compliance_status=status,
+        site_clearance_verdict=site_verdict,
         executive_summary=(
-            f"Certificate of Insurance (COI) compliance audit for {project_name} flagged {len(findings)} non-compliance items. "
-            f"Overall compliance score: {score}/100 ({grade}). Review evaluated primary limits, excess umbrella requirements, "
-            f"endorsement schedules, and policy expiration dates."
+            f"Insurance & Site Clearance audit for {project_name} ({currency}). Verdict: **{site_verdict}** (Score: {score}/100, {grade}). "
+            f"{'Trade is cleared for gate access.' if site_verdict == 'Cleared for Site' else f'Hold site mobilization pending resolution of {len(missing_items)} compliance items.'}"
         ),
         workflow_metrics=metrics,
         findings=findings,
-        mandatory_action_items=[
-            "Request broker endorsement for General Contractor & Owner as Additional Insured on primary/non-contributory basis.",
-            f"Verify umbrella coverage meets the ${playbook.min_umbrella_liability:,.2f} contract requirement.",
-            "Confirm all policy terms extend through the duration of construction and punchlist closeout."
-        ]
+        pushback_draft=None,
+        mandatory_action_items=[f"Require broker submission: {item}" for item in missing_items] or ["All required insurance endorsements verified. Gate access approved."]
     )
 
-def audit_pay_app_text_engine(text: str, project_name: str, playbook: PlaybookThresholds) -> ConstructionAuditResponse:
+def audit_pay_app_text_engine(
+    text: str,
+    project_name: str,
+    currency: str,
+    contract_standard: str,
+    playbook: PlaybookThresholds
+) -> ConstructionAuditResponse:
     """
-    Workflow 4 (Text mode): Audits pay application / SOV text for retention traps, overbilling, and missing lien waivers.
+    Workflow 4 (Text mode): Audits pay application text for retention traps, overbilling, and missing lien waivers.
     """
     text_lower = text.lower()
     findings: List[AuditFinding] = []
     score = 15
-    metrics: Dict[str, Any] = {}
+    metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
 
-    has_waiver = bool(re.search(r'(lien waiver|mechanic(?:\'s)? lien|release of liens)', text_lower))
+    has_waiver = bool(re.search(r'(lien waiver|mechanic(?:\'s)? lien|statutory declaration|release of liens|discharge of claims)', text_lower, re.DOTALL))
     metrics["lien_waiver_mentioned"] = has_waiver
     if not has_waiver:
         score += 35
@@ -1029,15 +1325,15 @@ def audit_pay_app_text_engine(text: str, project_name: str, playbook: PlaybookTh
             finding_id="PAY-01",
             category="LIEN_WAIVER_DEFICIENCY",
             severity="CRITICAL",
-            issue_title="Missing Statutory Conditional Progress Lien Waiver",
+            issue_title="Missing Statutory Conditional Progress Lien Waiver / Statutory Declaration",
             verbatim_excerpt=None,
-            commercial_risk_analysis="Releasing progress payment without executed conditional lien waiver exposes project real estate to mechanic's liens from lower-tier suppliers.",
-            policy_or_threshold_breached="Prompt payment protocol mandates statutory lien waiver prior to fund disbursement.",
-            recommended_action="Hold progress payment disbursement until signed conditional lien waiver is delivered.",
+            commercial_impact="Releasing funds without an executed conditional progress lien waiver leaves the project real estate exposed to mechanic's liens and lower-tier supply house claims.",
+            policy_or_threshold_breached="Prompt payment procedure mandates executed statutory waiver prior to fund disbursement.",
+            recommended_action="Hold payment voucher until signed conditional progress lien waiver is uploaded.",
             suggested_redline=None
         ))
 
-    ret_match = re.search(r'retention\s*(?:of|at)?\s*(\d+(?:\.\d+)?)%', text_lower)
+    ret_match = re.search(r'retention\s*(?:of|at)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
     if ret_match:
         ret_val = float(ret_match.group(1))
         metrics["applied_retention_pct"] = ret_val
@@ -1047,11 +1343,11 @@ def audit_pay_app_text_engine(text: str, project_name: str, playbook: PlaybookTh
                 finding_id="PAY-02",
                 category="RETENTION_VIOLATION",
                 severity="HIGH",
-                issue_title=f"Non-Compliant Retention Withholding ({ret_val}%)",
+                issue_title=f"Non-Compliant Retention Withholding Rate ({ret_val}%)",
                 verbatim_excerpt=f"Retention applied: {ret_val}%",
-                commercial_risk_analysis=f"Retention rate of {ret_val}% deviates from contract standard of {playbook.min_retention_pct}% - {playbook.max_retention_pct}%.",
+                commercial_impact=f"Applied retention rate of {ret_val}% violates the contract standard of {playbook.min_retention_pct}% to {playbook.max_retention_pct}%.",
                 policy_or_threshold_breached=f"Statutory and contract retention must be within {playbook.min_retention_pct}% to {playbook.max_retention_pct}%.",
-                recommended_action=f"Adjust billing worksheet to reflect standard {playbook.max_retention_pct}% retention withholding.",
+                recommended_action=f"Recalculate payment certificate applying contract standard {playbook.max_retention_pct}% retention.",
                 suggested_redline=None
             ))
     else:
@@ -1064,35 +1360,39 @@ def audit_pay_app_text_engine(text: str, project_name: str, playbook: PlaybookTh
     return ConstructionAuditResponse(
         audit_id=f"AUDIT-PAY-{uuid.uuid4().hex[:8].upper()}",
         doc_type="pay_application",
+        currency=currency,
+        contract_standard=contract_standard,
         project_reference=project_name,
         audit_timestamp=datetime.utcnow().isoformat() + "Z",
         overall_risk_score=score,
         risk_grade=grade,
         compliance_status=status,
+        site_clearance_verdict=None,
         executive_summary=(
-            f"Pay Application and SOV commercial audit for {project_name} flagged {len(findings)} compliance points. "
-            f"Overall rating: {score}/100 ({grade}). Audit verified statutory retention withholding and mandatory lien waiver execution."
+            f"Pay Application and SOV commercial audit for {project_name} ({currency}). Score: {score}/100 ({grade}). "
+            f"Verified statutory retention withholding and mandatory lien waiver execution."
         ),
         workflow_metrics=metrics,
         findings=findings,
+        pushback_draft=None,
         mandatory_action_items=[
-            "Ensure statutory conditional lien waiver is executed concurrently with payment.",
+            "Ensure statutory conditional progress lien waiver is executed concurrently with payment.",
             f"Verify retention conforms to contract standard ({playbook.min_retention_pct}% to {playbook.max_retention_pct}%)."
         ]
     )
 
 # ==============================================================================
-# DUCKDB IN-MEMORY SQL SOV AUDIT ENGINE
+# DUCKDB IN-MEMORY SQL SOV AUDIT ENGINE (MULTI-CURRENCY)
 # ==============================================================================
 def execute_duckdb_sov_audit(request: PayAppAuditRequest) -> PayAppAuditResponse:
     """
-    Executes high-performance in-memory DuckDB SQL queries to audit:
-    - Line-item overbilling (billed to date > scheduled value)
+    Executes in-memory DuckDB SQL queries to audit Schedule of Values (SOV) / BOQ:
+    - Line-item overbilling (billed to date > scheduled value) in contract currency
     - Front-loaded billing (% billed > physical % complete + 10%)
-    - Unit rate discrepancies
-    - Retention calculations (5% to 10%)
-    - Lien waiver verification
+    - Retention / Retainage withholding math
+    - Conditional progress lien waiver / statutory declaration verification
     """
+    currency = request.currency or "USD"
     conn = get_in_memory_duckdb()
 
     conn.execute("""
@@ -1204,11 +1504,12 @@ def execute_duckdb_sov_audit(request: PayAppAuditRequest) -> PayAppAuditResponse
     for r in rows:
         v_item_no, v_desc, v_sched, v_prev, v_curr, v_stored, v_tot, v_bal, v_pct, v_comp_pct, v_over, v_status = r
         v_notes = "Line item billing matches approved scheduled value."
+        formatted_over = format_money(v_over, currency)
         if v_status == "CRITICAL_OVERBILLING":
-            v_notes = f"Item is overbilled by ${v_over:,.2f} ({v_pct:.1f}% of scheduled value). Requires change order or credit."
-            audit_flags.append(f"Line {v_item_no} ({v_desc}): Overbilled by ${v_over:,.2f}.")
+            v_notes = f"Item is overbilled by {formatted_over} ({v_pct:.1f}% of scheduled value). Requires change order or credit."
+            audit_flags.append(f"Line {v_item_no} ({v_desc}): Overbilled by {formatted_over}.")
         elif v_status == "FRONT_LOADED_BILLING":
-            v_notes = f"Front-loaded: Billed {v_pct:.1f}% vs. actual field completion {v_comp_pct:.1f}%."
+            v_notes = f"Front-loaded billing: Billed {v_pct:.1f}% vs actual field completion {v_comp_pct:.1f}%."
             audit_flags.append(f"Line {v_item_no} ({v_desc}): Billed {v_pct:.1f}% exceeds field completion ({v_comp_pct:.1f}%).")
         elif v_status == "UNIT_RATE_DISCREPANCY":
             v_notes = "Billed unit rate exceeds contract baseline rate by >5%."
@@ -1226,6 +1527,7 @@ def execute_duckdb_sov_audit(request: PayAppAuditRequest) -> PayAppAuditResponse
             billed_pct=round(v_pct, 2),
             claimed_completed_pct=round(v_comp_pct, 2) if v_comp_pct is not None else None,
             overbilled_amount=round(v_over, 2),
+            formatted_overbilled_amount=formatted_over,
             variance_status=v_status,
             variance_notes=v_notes
         ))
@@ -1233,16 +1535,16 @@ def execute_duckdb_sov_audit(request: PayAppAuditRequest) -> PayAppAuditResponse
     # Lien waiver check
     missing_waiver = not request.lien_waiver_submitted or request.lien_waiver_type in ["NONE", None]
     if missing_waiver:
-        audit_flags.append("CRITICAL: No statutory progress lien waiver submitted. Mechanic's lien exposure exists.")
+        audit_flags.append("CRITICAL: No statutory progress lien waiver / statutory declaration submitted. Mechanic's lien exposure exists.")
         recs.append("Withhold payment disbursement until executed Conditional Progress Lien Waiver is submitted.")
 
     # Retention range check (5% - 10%)
-    if retention_rate < 5.0 or retention_rate > 10.0:
-        audit_flags.append(f"Retention rate ({retention_rate}%) violates standard statutory window (5.0% - 10.0%).")
-        recs.append(f"Adjust withholding rate to conform with contract standard (standard 10% reducing to 5%).")
+    if retention_rate < 3.0 or retention_rate > 10.0:
+        audit_flags.append(f"Retention rate ({retention_rate}%) deviates from contract statutory window (3.0% - 10.0%).")
+        recs.append(f"Adjust withholding rate to conform with contract standard (standard 5% or 10%).")
 
     if total_overbilled > 0:
-        recs.append(f"Deduct ${total_overbilled:,.2f} in overbillings across {overbilled_count} line items from current certification.")
+        recs.append(f"Deduct {format_money(total_overbilled, currency)} in overbillings across {overbilled_count} line items from current certification.")
     if frontloaded_count > 0:
         recs.append(f"Require field inspection verification for {frontloaded_count} front-loaded line items.")
     if not recs:
@@ -1259,27 +1561,37 @@ def execute_duckdb_sov_audit(request: PayAppAuditRequest) -> PayAppAuditResponse
     return PayAppAuditResponse(
         audit_id=f"AUDIT-PAYAPP-{uuid.uuid4().hex[:8].upper()}",
         project_name=request.project_name,
+        currency=currency,
+        contract_standard=request.contract_standard or "AIA",
         application_number=request.application_number,
         period_ending=request.period_ending,
         contract_sum=round(request.contract_sum, 2),
+        formatted_contract_sum=format_money(request.contract_sum, currency),
         total_scheduled_value=round(total_scheduled, 2),
+        formatted_total_scheduled_value=format_money(total_scheduled, currency),
         total_previous_billed=round(total_prev, 2),
         total_current_billed=round(total_curr, 2),
+        formatted_total_current_billed=format_money(total_curr, currency),
         total_materials_stored=round(total_stored, 2),
         total_billed_to_date=round(total_billed, 2),
+        formatted_total_billed_to_date=format_money(total_billed, currency),
         percent_complete=round(overall_pct, 2),
         retention_rate_pct=round(retention_rate, 2),
         current_retention_withheld=round(current_retention, 2),
+        formatted_current_retention_withheld=format_money(current_retention, currency),
         total_retention_withheld=round(total_retention, 2),
         net_payment_recommended=round(net_payment, 2),
+        formatted_net_payment_recommended=format_money(net_payment, currency),
         overbilling_detected=(total_overbilled > 0),
         overbilled_amount=round(total_overbilled, 2),
+        formatted_overbilled_amount=format_money(total_overbilled, currency),
         missing_lien_waiver=missing_waiver,
         compliance_status=status,
         duckdb_query_metrics={
             "total_sov_lines_queried": total_items,
             "overbilled_lines_count": overbilled_count,
             "frontloaded_lines_count": frontloaded_count,
+            "currency": currency,
             "duckdb_sql_execution": "IN_MEMORY_ISOLATED"
         },
         line_item_variances=variances,
@@ -1293,8 +1605,10 @@ def execute_duckdb_sov_audit(request: PayAppAuditRequest) -> PayAppAuditResponse
 def generate_negotiation_redlines(request: NegotiateRedlineRequest) -> NegotiateRedlineResponse:
     """
     Generates contract-ready strike-through / insertion redlines and a formal commercial pushback email
-    for procurement officers and commercial directors.
+    written in the direct, authoritative voice of a seasoned Commercial Director or Chief Estimator.
     """
+    currency = request.currency or "USD"
+    standard = request.contract_standard or "Bespoke"
     redlined_clauses: List[RedlinedClauseItem] = []
     bullet_summaries: List[str] = []
 
@@ -1308,43 +1622,61 @@ def generate_negotiation_redlines(request: NegotiateRedlineRequest) -> Negotiate
                 "Receipt of payment from Owner shall define the reasonable timing of payment, not to exceed forty-five (45) days, "
                 "and shall not constitute a condition precedent to Contractor's payment obligation."
             )
-            rationale = "Commercial subcontractors cannot act as secondary financing institutions for Owner credit distress."
+            rationale = "We cannot act as a secondary financing institution absorbing owner insolvency risk on our trade payroll."
             fallbacks = [
-                "Insert 60-day absolute backstop if Owner dispute relates strictly to other contractor trades.",
-                "Mandate that Contractor assign payment bond rights directly to Subcontractor."
+                "Insert 45-day absolute payment backstop if owner dispute relates to co-trades.",
+                "Mandate direct assignment of payment bond rights if payment is delayed > 60 days."
             ]
         elif "LIQUIDATED" in cat:
             strike = "Subcontractor shall pay Contractor liquidated damages without financial limitation or cap for each day of delay."
             insert = (
                 "Subcontractor shall pay Contractor liquidated damages, provided that aggregate liquidated damages shall not exceed "
-                "five percent (5%) of the Subcontract Price. Subcontractor shall be entitled to day-for-day time extensions for excusable, "
-                "weather, or owner-caused critical path delays."
+                "five percent (5%) of the Subcontract Price. Subcontractor shall be entitled to day-for-day Extension of Time (EOT) "
+                "for weather, site access, and upstream owner delays."
             )
-            rationale = "Uncapped liquidated damages jeopardize commercial solvency and violate standard construction risk sharing."
+            rationale = "Uncapped delay damages wipe out our entire 5%–10% trade margin and jeopardize company solvency."
             fallbacks = [
-                "Increase cap to 10% maximum if milestone relief is granted for non-critical path items.",
-                "Insert 14-day cure grace period before daily assessment commences."
+                "Cap at 10% maximum of subcontract value if non-critical path delays are excluded.",
+                "Insert 14-day cure window before daily LD accrual commences."
+            ]
+        elif "CONTRA" in cat or "BACK" in cat:
+            strike = "Contractor reserves the right to back-charge Subcontractor without notice."
+            insert = (
+                "Contractor shall provide Subcontractor at least forty-eight (48) hours written notice to inspect and rectify "
+                "any alleged defect or cleanup issue prior to engaging third parties or assessing any contra-charge."
+            )
+            rationale = "Unilateral back-charges without inspection notice invite arbitrary deductions from earned progress payments."
+            fallbacks = [
+                "72-hour notice window for non-emergency site tasks.",
+                "Mandatory third-party invoice disclosure before contra-charge deduction."
             ]
         elif "INDEMNITY" in cat:
             strike = "regardless of whether caused in part by the negligence or fault of Contractor or Owner."
             insert = "to the extent caused by the proportionate negligence or willful misconduct of Subcontractor, its employees, or lower-tier agents."
-            rationale = "Broad-form indemnity shifting contractor jobsite negligence to subcontractor is uninsurable under commercial general liability."
+            rationale = "Broad-form indemnity forcing our insurer to cover general contractor jobsite negligence is uninsurable under standard commercial liability."
             fallbacks = [
                 "Mutual indemnification limited strictly to gross negligence.",
-                "Carve out sole and contributory negligence of Contractor and its other trade subcontractors."
+                "Carve out sole and contributory negligence of Contractor and other trade contractors."
             ]
         elif "MARKUP" in cat or "OVERHEAD" in cat:
             strike = "Overhead and profit markup on change orders shall be twenty percent (20%)."
-            insert = "Change order markup shall be strictly ten percent (10%) for overhead and five percent (5%) for profit on verified direct costs."
+            insert = "Change order / variation markup shall be strictly ten percent (10%) for overhead and five percent (5%) for profit on verified direct costs."
             rationale = "Aligns variation pricing with contract terms and eliminates inflated contractor administrative fees."
             fallbacks = [
-                "Allow 15% combined mark-up for self-performed work, reducing to 5% on sub-subcontractor work."
+                "Allow 15% combined mark-up for self-performed work, reducing to 5% on sub-tier packages."
+            ]
+        elif "EOT" in cat or "TIME" in cat:
+            strike = "Subcontractor waives all claims for delay, disruption, or Extension of Time (EOT)."
+            insert = "Subcontractor expressly reserves all rights to claim an Extension of Time (EOT) and direct delay costs if this variation impacts the critical path."
+            rationale = "Waiving EOT rights on variations leaves us exposed to liquidated damages for schedule delays caused by owner scope changes."
+            fallbacks = [
+                "Agree that schedule impact will be evaluated within 14 days via CPM Fragnet analysis."
             ]
         else:
             strike = item.original_text_or_claim
             insert = f"Clarified and modified to conform with standard industry commercial risk standards for {item.issue_category}."
             rationale = item.commercial_concern
-            fallbacks = ["Require mutual commercial escalation before binding arbitration."]
+            fallbacks = ["Require senior commercial executive escalation before formal dispute resolution."]
 
         redlined_clauses.append(RedlinedClauseItem(
             clause_id=item.clause_or_item_id,
@@ -1359,33 +1691,35 @@ def generate_negotiation_redlines(request: NegotiateRedlineRequest) -> Negotiate
         bullet_summaries.append(f"• {item.clause_or_item_id} ({item.issue_category}): {rationale}")
 
     # Format professional commercial pushback email
-    subject = f"[Contract Qualification & Addendum Request] - {request.project_name} Commercial Terms Review"
+    subject = f"[{standard} Commercial Addendum] - {request.project_name} Commercial Terms Review"
     
-    greeting = f"Dear Project Management Team ({request.contractor_or_owner_entity}),\n\n"
+    greeting = f"Dear Project Management & Commercial Team ({request.contractor_or_owner_entity}),\n\n"
     opening = (
-        f"Thank you for submitting the commercial agreement documentation for {request.project_name}. "
-        f"{request.subcontractor_or_vendor_entity} is enthusiastic about executing this scope and partnering on a successful delivery. "
-        "In accordance with our standard risk underwriting and surety guidelines, we have conducted a commercial risk audit "
-        "and identified a limited number of clauses that require alignment prior to contract execution.\n\n"
-        "Key points requiring commercial clarification:\n"
+        f"Thank you for submitting the contract documentation for {request.project_name}. "
+        f"{request.subcontractor_or_vendor_entity} is fully prepared to execute this package and work closely with your team. "
+        "In accordance with our standard risk underwriting standards, our commercial team has completed a contract review "
+        "and identified a limited number of clauses that require alignment prior to execution:\n\n"
+        "Key commercial alignment items:\n"
     )
     
     bullets = "\n".join(bullet_summaries) + "\n\n"
     
     body_core = (
         "We have prepared targeted redlines (attached below) designed to maintain balanced risk allocation while ensuring full compliance "
-        "with our underwriting and insurance standards. These adjustments preserve the project delivery schedule while establishing "
-        "reasonable industry caps and mutual protections.\n\n"
+        "with our underwriting guidelines. These adjustments preserve the project delivery schedule while establishing reasonable industry caps "
+        "and mutual protections.\n\n"
         "We welcome a brief conference call tomorrow to finalize these terms and proceed to final signature.\n\n"
     )
     
-    closing = f"Sincerely,\nCommercial Procurement & Contracts Director\n{request.subcontractor_or_vendor_entity}"
+    closing = f"Sincerely,\nCommercial Director & Chief Estimator\n{request.subcontractor_or_vendor_entity}"
     
     full_email_text = greeting + opening + bullets + body_core + closing
 
     return NegotiateRedlineResponse(
         negotiation_id=f"NEG-{uuid.uuid4().hex[:8].upper()}",
         project_name=request.project_name,
+        currency=currency,
+        contract_standard=standard,
         redlined_clauses=redlined_clauses,
         pushback_email=PushbackEmail(
             subject=subject,
@@ -1395,25 +1729,44 @@ def generate_negotiation_redlines(request: NegotiateRedlineRequest) -> Negotiate
             closing_statement="Ready for commercial addendum execution."
         ),
         commercial_strategy_brief=[
-            "Establish firm posture on striking strict pay-if-paid conditions precedent.",
+            "Maintain firm commercial posture striking pay-if-paid conditions precedent.",
             "Offer 10% liquidated damages cap as standard compromise position.",
-            "Insist on mutual waiver of consequential damages."
+            "Insist on 48-hour written notice before any contra-charge or back-charge deduction."
         ]
     )
 
 # ==============================================================================
-# ENDPOINT 1: POST /api/audit/construction
+# ENDPOINT 1: GET /api/construction/playbooks
+# ==============================================================================
+@app.get("/api/construction/playbooks")
+async def get_construction_playbooks():
+    """
+    Returns standard commercial playbook configurations for global contract standards:
+    FIDIC, JCT, NEC, AIA, and Bespoke, including default caps, retention percentages,
+    OH&P limits, and standard currencies.
+    """
+    return {
+        "status": "OPERATIONAL",
+        "supported_standards": list(PLAYBOOK_PRESETS.keys()),
+        "supported_currencies": list(CURRENCY_SYMBOLS.keys()),
+        "playbooks": PLAYBOOK_PRESETS
+    }
+
+# ==============================================================================
+# ENDPOINT 2: POST /api/audit/construction
 # ==============================================================================
 @app.post("/api/audit/construction", response_model=ConstructionAuditResponse)
 async def audit_construction(request: ConstructionAuditRequest):
     """
     Executes commercial construction risk & contract audit across 4 workflows:
-    - subcontract_tender
-    - change_order
-    - coi_compliance
-    - pay_application
+    - subcontract_tender (Pre-bid audit, pay-if-paid, LD caps, contra-charges, escalation)
+    - change_order (Variation claims, unpriced RFI extra scope, OH&P markup, EOT rights)
+    - coi_compliance (ACORD / broker policies, limits, endorsements, site clearance verdict)
+    - pay_application (Text-based SOV billing, retention compliance, lien waiver check)
     """
     thresholds = request.playbook_thresholds or PlaybookThresholds()
+    currency = request.currency or thresholds.currency or "USD"
+    standard = request.contract_standard or "Bespoke"
     text = request.document_text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="document_text cannot be empty.")
@@ -1423,18 +1776,22 @@ async def audit_construction(request: ConstructionAuditRequest):
     if gemini_key and not gemini_key.startswith("your_") and len(gemini_key) > 10:
         try:
             import requests
-            system_prompt = f"""You are ClauseGuard, an elite commercial construction risk analyst and contracts director.
-Analyze the provided document for the workflow: {request.doc_type}.
+            system_prompt = f"""You are ClauseGuard, an elite commercial construction contracts director and chief estimator.
+Analyze the provided document for the workflow: {request.doc_type} under {standard} contract rules in {currency}.
+Voice rule: Write in plain, direct commercial construction language. Avoid AI buzzwords like 'delve', 'comprehensive', 'mitigate', or 'leverage'.
 Return ONLY valid JSON adhering strictly to this schema:
 {{
   "audit_id": "AUDIT-{request.doc_type.upper()}-001",
   "doc_type": "{request.doc_type}",
+  "currency": "{currency}",
+  "contract_standard": "{standard}",
   "project_reference": "{request.project_reference}",
   "audit_timestamp": "{datetime.utcnow().isoformat()}Z",
   "overall_risk_score": 75,
   "risk_grade": "CRITICAL_RISK (D)",
   "compliance_status": "REJECTED_NON_COMPLIANT",
-  "executive_summary": "Professional executive summary...",
+  "site_clearance_verdict": "Hold Mobilization",
+  "executive_summary": "Plain commercial director summary...",
   "workflow_metrics": {{}},
   "findings": [
     {{
@@ -1443,7 +1800,7 @@ Return ONLY valid JSON adhering strictly to this schema:
       "severity": "CRITICAL",
       "issue_title": "Issue title",
       "verbatim_excerpt": "Quote from text",
-      "commercial_impact": "Financial impact...",
+      "commercial_impact": "Financial impact in direct trade terms...",
       "policy_or_threshold_breached": "Rule breached...",
       "recommended_action": "Action to take...",
       "suggested_redline": "STRIKE: ... INSERT: ..."
@@ -1470,33 +1827,35 @@ Return ONLY valid JSON adhering strictly to this schema:
             if res.status_code == 200:
                 raw_json = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 data = json.loads(raw_json)
+                data["currency"] = currency
+                data["contract_standard"] = standard
                 return ConstructionAuditResponse(**data)
         except Exception as e:
-            logger.warning("Gemini API call bypassed: %s. Using deterministic commercial engine.", e)
+            logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", e)
 
     # 2. Deterministic commercial construction domain engines
     if request.doc_type == "subcontract_tender":
-        return audit_subcontract_tender_engine(text, request.project_reference, thresholds)
+        return audit_subcontract_tender_engine(text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "change_order":
-        return audit_change_order_engine(text, request.baseline_scope_text, request.project_reference, thresholds)
+        return audit_change_order_engine(text, request.baseline_scope_text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "coi_compliance":
-        return audit_coi_compliance_engine(text, request.project_reference, thresholds)
+        return audit_coi_compliance_engine(text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "pay_application":
-        return audit_pay_app_text_engine(text, request.project_reference, thresholds)
+        return audit_pay_app_text_engine(text, request.project_reference, currency, standard, thresholds)
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported document workflow: {request.doc_type}")
 
 # ==============================================================================
-# ENDPOINT 2: POST /api/audit/pay-app
+# ENDPOINT 3: POST /api/audit/pay-app
 # ==============================================================================
 @app.post("/api/audit/pay-app", response_model=PayAppAuditResponse)
 async def audit_pay_application_endpoint(request: PayAppAuditRequest):
     """
-    Executes in-memory DuckDB SQL queries to audit Schedule of Values (SOV) line items:
-    - Verifies line item cumulative billings against scheduled values (detects overbillings)
-    - Compares billing progress against claimed physical completion (detects front-loading)
-    - Enforces statutory retention withholdings (5% to 10%)
-    - Confirms executed conditional/unconditional lien waivers
+    Executes in-memory DuckDB SQL queries to audit Schedule of Values (SOV) / BOQ line items:
+    - Line-item overbilling detection in specified currency
+    - Front-loaded billing detection
+    - Retention / Retainage withholding math
+    - Conditional progress lien waiver / statutory declaration verification
     """
     if not request.sov_line_items:
         raise HTTPException(status_code=400, detail="sov_line_items list cannot be empty.")
@@ -1507,13 +1866,13 @@ async def audit_pay_application_endpoint(request: PayAppAuditRequest):
         raise HTTPException(status_code=500, detail=f"DuckDB SQL audit error: {str(e)}")
 
 # ==============================================================================
-# ENDPOINT 3: POST /api/negotiate/redline
+# ENDPOINT 4: POST /api/negotiate/redline
 # ==============================================================================
 @app.post("/api/negotiate/redline", response_model=NegotiateRedlineResponse)
 async def negotiate_redline_endpoint(request: NegotiateRedlineRequest):
     """
     Generates contract-ready redlined replacement clauses, fallback positions,
-    and a structured pushback email for commercial subcontractors and procurement officers.
+    and a structured pushback email written in the authentic voice of a Commercial Director.
     """
     if not request.flagged_findings:
         raise HTTPException(status_code=400, detail="flagged_findings list cannot be empty.")
@@ -1561,17 +1920,13 @@ async def audit_contract(
         """
         total_pages = 2
 
-    # Semantic chunking and FAISS indexing
     chunks = [c.strip() for c in re.split(r'\n(?=[A-Z0-9\s]{4,30}:|\bARTICLE\b|\bCLAUSE\b)', extracted_text) if len(c.strip()) > 60]
     if not chunks:
         chunks = [extracted_text[i:i+1000] for i in range(0, len(extracted_text), 800)]
 
     faiss_index, dim, vocab = create_faiss_index_from_chunks(chunks)
+    audit_res = audit_subcontract_tender_engine(extracted_text, project_reference or "Commercial Subcontract Bid", "USD", "Bespoke", PlaybookThresholds())
     
-    # Run deterministic analysis
-    audit_res = audit_subcontract_tender_engine(extracted_text, project_reference or "Commercial Subcontract Bid", PlaybookThresholds())
-    
-    # Adapt to legacy schema
     red_flags: List[RedFlagClause] = []
     for f in audit_res.findings:
         red_flags.append(RedFlagClause(
@@ -1707,7 +2062,6 @@ async def check_margins(request: MarginCheckRequest):
 
     net_variance_amount = total_tender_value - total_baseline_value
     net_variance_pct = ((total_tender_value - total_baseline_value) / total_baseline_value) * 100.0 if total_baseline_value > 0 else 0.0
-    
     overall_health = "AT_RISK" if net_variance_pct < -10.0 else "COMPRESSED" if net_variance_pct < 0.0 else "HEALTHY"
 
     return MarginCheckResponse(
@@ -1825,10 +2179,13 @@ async def health_check():
             "coi_compliance",
             "pay_application"
         ],
+        "supported_contract_standards": list(PLAYBOOK_PRESETS.keys()),
+        "supported_currencies": list(CURRENCY_SYMBOLS.keys()),
         "duckdb_storage": get_duckdb_path(),
         "gemini_api_configured": bool(os.environ.get("GEMINI_API_KEY")),
         "resend_api_configured": bool(os.environ.get("RESEND_API_KEY")),
         "endpoints": [
+            "GET /api/construction/playbooks",
             "POST /api/audit/construction",
             "POST /api/audit/pay-app",
             "POST /api/negotiate/redline",

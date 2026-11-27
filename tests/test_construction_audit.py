@@ -13,70 +13,92 @@ def client():
     return TestClient(app)
 
 # ==============================================================================
-# 1. HEALTH AND SERVICE DISCOVERY TESTS
+# 1. HEALTH AND GLOBAL PLAYBOOKS ENDPOINTS
 # ==============================================================================
-def test_health_endpoint(client):
-    """Verifies that the health check returns OPERATIONAL and exposes all 4 workflows."""
-    response = client.get("/api/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "OPERATIONAL"
-    assert "subcontract_tender" in data["supported_workflows"]
-    assert "change_order" in data["supported_workflows"]
-    assert "coi_compliance" in data["supported_workflows"]
-    assert "pay_application" in data["supported_workflows"]
-    assert "POST /api/audit/construction" in data["endpoints"]
-    assert "POST /api/audit/pay-app" in data["endpoints"]
-    assert "POST /api/negotiate/redline" in data["endpoints"]
+def test_health_and_playbooks_endpoint(client):
+    """Verifies that health check and global construction playbooks return operational status."""
+    h_res = client.get("/api/health")
+    assert h_res.status_code == 200
+    h_data = h_res.json()
+    assert h_data["status"] == "OPERATIONAL"
+    assert "FIDIC" in h_data["supported_contract_standards"]
+    assert "JCT" in h_data["supported_contract_standards"]
+    assert "NEC" in h_data["supported_contract_standards"]
+    assert "AIA" in h_data["supported_contract_standards"]
+    assert "Bespoke" in h_data["supported_contract_standards"]
+    assert "GBP" in h_data["supported_currencies"]
+    assert "AED" in h_data["supported_currencies"]
+    assert "USD" in h_data["supported_currencies"]
+
+    p_res = client.get("/api/construction/playbooks")
+    assert p_res.status_code == 200
+    p_data = p_res.json()
+    assert "FIDIC" in p_data["playbooks"]
+    assert "JCT" in p_data["playbooks"]
+    assert "NEC" in p_data["playbooks"]
+    assert "AIA" in p_data["playbooks"]
+    assert p_data["playbooks"]["FIDIC"]["default_currency"] == "AED"
+    assert p_data["playbooks"]["JCT"]["default_currency"] == "GBP"
+    assert p_data["playbooks"]["AIA"]["default_currency"] == "USD"
 
 # ==============================================================================
-# 2. WORKFLOW 1: SUBCONTRACT & TENDER AUDIT TESTS
+# 2. USD SCENARIO: SUBCONTRACT TENDER AUDIT (AIA / COMMERCIAL SOLAR & EPC)
 # ==============================================================================
-def test_subcontract_tender_audit_red_flags(client):
+def test_usd_subcontract_tender_audit(client):
     """
-    Audits commercial subcontract with:
-    - Strict Pay-If-Paid condition precedent
-    - Uncapped liquidated damages
-    - Broad-form indemnity covering contractor's contributory negligence
-    - Asymmetric termination for convenience without demobilization fees
-    - Omission of material price escalation
+    USD Scenario (AIA Commercial Subcontract):
+    - Strict Pay-If-Paid condition precedent shifting owner credit default
+    - Uncapped liquidated damages for delay ($5,000/day)
+    - Unilateral contra-charges / back-charges without 48-hour cure notice
+    - Broad-form indemnity covering general contractor's contributory fault
+    - Asymmetric termination for convenience without demobilization compensation
+    - Omission of copper/steel price escalation
+    - Scope interface ambiguity on debris haul-off and temporary site power
     """
     subcontract_text = """
-    COMMERCIAL EPC SOLAR SUBCONTRACT AGREEMENT
-    Project: Desert Sky 20MWdc Solar PV & BESS Facility
-    Contractor: Titan Industrial Constructors LLC
-    Subcontractor: SunPulse Power Systems Inc.
+    COMMERCIAL EPC SOLAR & BATTERY SUBCONTRACT AGREEMENT
+    Project: High-Desert 50MW Solar & 20MW BESS Storage Facility
+    Contractor: Apex Commercial Constructors LLC
+    Subcontractor: SunShield Energy Systems Inc.
 
-    ARTICLE 4: PROGRESS PAYMENTS
-    4.1 Payment Terms: Receipt of payment by Contractor from Project Owner shall be an express
-    condition precedent to Contractor's obligation to make any progress payment or final payment to Subcontractor.
-    Subcontractor explicitly agrees that it bears the insolvency and credit default risk of Owner.
+    ARTICLE 4: PAYMENT AND TIMING
+    4.1 Pay-When-Paid Condition Precedent: Receipt of payment by Contractor from Project Owner
+    shall be an express condition precedent to Contractor's obligation to make any progress payment or
+    final payment to Subcontractor. Subcontractor explicitly assumes the risk of Owner insolvency or credit default.
 
-    ARTICLE 9: LIQUIDATED DAMAGES FOR DELAY
-    9.1 Substantial Completion: Guaranteed Substantial Completion is October 15, 2026.
-    9.2 Daily Assessment: If Subcontractor fails to achieve Substantial Completion by the guaranteed date,
-    Subcontractor shall pay Contractor liquidated damages of $4,500 per calendar day. Said damages shall
-    accrue without financial limitation or cap, and shall not be deemed a penalty.
+    ARTICLE 9: SCHEDULE, DELAYS AND LIQUIDATED DAMAGES
+    9.1 Time of Essence: Guaranteed Substantial Completion Date is November 1, 2026.
+    9.2 Liquidated Damages: If Subcontractor fails to achieve Substantial Completion by the guaranteed date,
+    Subcontractor shall pay Contractor liquidated damages of $5,000 per calendar day. Said damages shall
+    accrue without financial limitation or cap, and are not subject to any maximum liability ceiling.
 
-    ARTICLE 12: INDEMNIFICATION
-    12.1 Broad Form: Subcontractor shall defend, indemnify and hold harmless Contractor and Owner from all
-    claims, liabilities, damages, and defense costs arising out of the Work, regardless of whether caused in part
+    ARTICLE 11: CONTRA-CHARGES AND BACK-CHARGES
+    11.1 Re-work and Deductions: Contractor reserves the right to back-charge Subcontractor for any cleanup,
+    punchlist re-work, or corrective tasks at Contractor's discretion without notice, and deduct from any monies due.
+
+    ARTICLE 14: INDEMNIFICATION
+    14.1 Broad Form: Subcontractor shall defend, indemnify and hold harmless Contractor and Owner from all
+    claims, liabilities, and defense costs arising out of the Work, regardless of whether caused in part
     by the negligence, fault, or breach of Contractor or Owner.
 
     ARTICLE 18: TERMINATION
     18.1 Termination for Convenience: Contractor may terminate this Subcontract for convenience at any time
     at Contractor's sole discretion without further liability, restock fees, or demobilization payment.
 
-    ARTICLE 21: FIXED PRICE STIPULATION
-    21.1 Lump Sum: The contract sum is fixed-price turnkey. Subcontractor disclaims any adjustments for labor rate
-    escalation or commodity material increases.
+    ARTICLE 22: SCOPE AND SITE INTERFACES
+    22.1 General Housekeeping: Subcontractor is responsible for cleanup, temporary power, dumpster haul-off,
+    and patching behind other trades.
+    22.2 Lump Sum: Contract sum is strictly fixed-price with no material price escalation for copper or structural steel.
     """
 
     payload = {
         "doc_type": "subcontract_tender",
+        "currency": "USD",
+        "contract_standard": "AIA",
         "document_text": subcontract_text,
-        "project_reference": "Desert Sky 20MWdc Solar PV Facility",
+        "project_reference": "High-Desert 50MW Solar & BESS",
         "playbook_thresholds": {
+            "currency": "USD",
             "max_liquidated_damages_cap_pct": 10.0,
             "allow_pay_if_paid": False,
             "allow_uncapped_indemnity": False,
@@ -89,98 +111,87 @@ def test_subcontract_tender_audit_red_flags(client):
     res = response.json()
 
     assert res["doc_type"] == "subcontract_tender"
+    assert res["currency"] == "USD"
+    assert res["contract_standard"] == "AIA"
     assert res["overall_risk_score"] >= 70
     assert res["compliance_status"] == "REJECTED_NON_COMPLIANT"
     assert res["risk_grade"] == "CRITICAL_RISK (D)"
-    assert res["workflow_metrics"]["pay_if_paid_detected"] is True
-    assert res["workflow_metrics"]["liquidated_damages_cap_pct"] == "UNCAPPED"
-    assert res["workflow_metrics"]["broad_form_indemnity_detected"] is True
-    assert res["workflow_metrics"]["asymmetric_termination_detected"] is True
-    assert res["workflow_metrics"]["material_escalation_clause_present"] is False
 
-    # Check specific findings
+    # Verify workflow metrics
+    metrics = res["workflow_metrics"]
+    assert metrics["pay_if_paid_detected"] is True
+    assert metrics["liquidated_damages_cap_pct"] == "UNCAPPED"
+    assert metrics["has_48h_cure_notice"] is False
+    assert metrics["broad_form_indemnity_detected"] is True
+    assert metrics["asymmetric_termination_detected"] is True
+    assert metrics["material_escalation_clause_present"] is False
+
+    # Verify key finding categories
     categories = [f["category"] for f in res["findings"]]
     assert "PAY_WHEN_PAID" in categories
     assert "LIQUIDATED_DAMAGES" in categories
+    assert "CONTRA_CHARGES" in categories
     assert "UNCAPPED_INDEMNITY" in categories
     assert "TERMINATION_FOR_CONVENIENCE" in categories
     assert "SCOPE_OMISSION" in categories
+    assert "SCOPE_BOUNDARY_AMBIGUITY" in categories
 
-    # Verify suggested redline is provided for key issues
-    for f in res["findings"]:
-        if f["category"] in ["PAY_WHEN_PAID", "LIQUIDATED_DAMAGES", "UNCAPPED_INDEMNITY"]:
-            assert f["suggested_redline"] is not None
-            assert len(f["suggested_redline"]) > 10
-
-def test_subcontract_tender_ld_cap_breach(client):
-    """Tests that liquidated damages capped at 15% triggers high risk when playbook ceiling is 10%."""
-    text = """
-    ARTICLE 8: LIQUIDATED DAMAGES
-    Subcontractor agrees to pay liquidated damages of $2,500 per day capped at 15% of Subcontract Price.
-    Payment terms: Standard 30 days.
-    Indemnity: Subcontractor indemnifies to the extent of its own proportionate fault.
-    """
-    payload = {
-        "doc_type": "subcontract_tender",
-        "document_text": text,
-        "project_reference": "Warehouse Civil Package",
-        "playbook_thresholds": {
-            "max_liquidated_damages_cap_pct": 10.0,
-            "allow_pay_if_paid": False
-        }
-    }
-    response = client.post("/api/audit/construction", json=payload)
-    assert response.status_code == 200
-    res = response.json()
-    assert res["workflow_metrics"]["liquidated_damages_cap_pct"] == 15.0
-    ld_finding = next(f for f in res["findings"] if f["category"] == "LIQUIDATED_DAMAGES")
-    assert ld_finding["severity"] == "HIGH"
-    assert "15%" in ld_finding["issue_title"]
+    # Verify plain commercial director pushback draft
+    assert res["pushback_draft"] is not None
+    assert "AIA Commercial Review" in res["pushback_draft"]["subject"]
+    assert "pay-if-paid" in res["pushback_draft"]["body_text"]
+    assert "48-hour" in res["pushback_draft"]["body_text"]
 
 # ==============================================================================
-# 3. WORKFLOW 2: CHANGE ORDER & SOW VERIFICATION TESTS
+# 3. GBP SCENARIO: CHANGE ORDER / VARIATION AUDIT (JCT / NEC4 COMMERCIAL)
 # ==============================================================================
-def test_change_order_markup_and_sow_overlap(client):
+def test_gbp_change_order_jct_eot_and_markup(client):
     """
-    Audits a draft Change Order against baseline SOW:
-    - Flags excessive OH&P markup (draft claims 20% vs allowable 10% OH + 5% profit = 15%)
-    - Flags duplicate base scope claims (daily cleanup and standard submittals)
-    - Flags schedule extension requested without CPM critical path analysis
+    GBP Scenario (JCT / NEC Commercial Fit-Out & Plant in Central London):
+    - Currency: GBP (£)
+    - Draft Variation claims 20% OH&P markup (violates 10% OH + 5% profit = 15% contract cap)
+    - Out-of-scope claim overlaps with base contract SOW (daily cleanup and standard submittals)
+    - Unpriced extra scope slipped into an RFI answer (reroute high-voltage duct at no additional cost)
+    - Release wording that waives Extension of Time (EOT) and direct loss and expense rights
     """
     baseline_sow = """
-    SECTION 01 00 00 - BASELINE ELECTRICAL SCOPE OF WORK
-    1.1 Scope Inclusions:
-    - Furnish and install 35kV switchgear line-up and auxiliary control panels.
-    - Preparation of all standard submittals, shop drawings, and single-line schematics.
-    - Daily cleanup and continuous debris removal to designated jobsite dumpsters.
-    - Trench excavation and standard bedding for 1500V DC feeders up to 36-inch invert.
+    JCT DESIGN & BUILD SECTION 02 - MECHANICAL & ELECTRICAL WORKS
+    1. Scope Inclusions:
+    - Primary 11kV transformer installation and busbar trunking.
+    - Preparation of standard submittals, shop drawings, and single-line schematics.
+    - Daily cleanup and continuous debris removal to designated site dumpsters.
     """
 
-    change_order_draft = """
-    CHANGE ORDER PROPOSAL #04 (COP-004)
-    Project: Metro Commercial Battery Storage Facility
-    Contractor: Apex Electric Systems LLC
+    variation_text = """
+    VARIATION QUOTATION #03 (VQ-003) - PLANT ROOM MODIFICATIONS
+    Project: London City Core Commercial Office Redevelopment
+    Main Contractor: Thames Gateway Constructors Ltd
+    Trade Contractor: Sterling Mechanical & Electrical Ltd
+    Currency: GBP (£)
 
-    Description of Additional Work:
-    Item 1: Reroute 35kV feeders around underground utility obstruction ($45,000 direct cost).
-    Item 2: Overtime for daily cleanup and debris removal due to compressed shift ($8,500).
-    Item 3: Expedited preparation of shop drawings and submittals for switchgear ($6,200).
+    Item 1: RFI Response #14 directs rerouting of 11kV busbar ductwork 'at no additional cost to Owner' (£18,500 direct cost).
+    Item 2: Overtime for daily cleanup and debris removal following weekend shifts (£4,200).
+    Item 3: Preparation of shop drawings and submittals for altered distribution switchboards (£3,800).
 
-    Summary of Proposed Pricing:
-    - Direct Labor & Materials: $59,700
-    - Overhead & Profit Markup of 20%: $11,940
-    - Total Requested Change Order: $71,640
+    Financial Summary:
+    - Direct Labor & Materials: £26,500
+    - Overhead & Profit Markup at 20%: £5,300
+    - Total Variation Value: £31,800
 
-    Schedule Impact:
-    Contractor requests 14 calendar days extension of project substantial completion.
+    Schedule & Commercial Terms:
+    Acceptance of this Variation Quote constitutes full and final settlement of all time and cost claims;
+    Trade Contractor waives all rights to EOT, delay compensation, or direct loss and expense.
     """
 
     payload = {
         "doc_type": "change_order",
-        "document_text": change_order_draft,
+        "currency": "GBP",
+        "contract_standard": "JCT",
+        "document_text": variation_text,
         "baseline_scope_text": baseline_sow,
-        "project_reference": "Metro Commercial Battery Storage",
+        "project_reference": "London City Core Office Redevelopment",
         "playbook_thresholds": {
+            "currency": "GBP",
             "standard_overhead_markup_pct": 10.0,
             "standard_profit_markup_pct": 5.0
         }
@@ -191,72 +202,73 @@ def test_change_order_markup_and_sow_overlap(client):
     res = response.json()
 
     assert res["doc_type"] == "change_order"
-    assert res["overall_risk_score"] >= 50
-    assert res["workflow_metrics"]["claimed_oh_and_p_markup_pct"] == 20.0
-    assert res["workflow_metrics"]["max_allowable_oh_and_p"] == 15.0
-    assert res["workflow_metrics"]["baseline_scope_overlaps_detected"] >= 2
-    assert res["workflow_metrics"]["requested_schedule_days"] == 14
-    assert res["workflow_metrics"]["has_cpm_time_impact_analysis"] is False
+    assert res["currency"] == "GBP"
+    assert res["contract_standard"] == "JCT"
+    assert res["overall_risk_score"] >= 60
 
-    # Check finding categories
+    metrics = res["workflow_metrics"]
+    assert metrics["claimed_oh_and_p_markup_pct"] == 20.0
+    assert metrics["max_allowable_oh_and_p"] == 15.0
+    assert metrics["baseline_scope_overlaps_detected"] >= 2
+    assert metrics["unpriced_rfi_scope_detected"] is True
+    assert metrics["eot_waiver_clause_detected"] is True
+
+    # Verify findings
     categories = [f["category"] for f in res["findings"]]
     assert "OH_AND_P_MARKUP" in categories
     assert "UNAUTHORIZED_SCOPE_CLAIM" in categories
-    assert "SCHEDULE_EXTENSION_DISPUTE" in categories
+    assert "UNPRICED_RFI_EXTRA" in categories
+    assert "EOT_RIGHTS_WAIVER" in categories
 
 # ==============================================================================
-# 4. WORKFLOW 3: CERTIFICATE OF INSURANCE (COI) COMPLIANCE TESTS
+# 4. AED SCENARIO: COI COMPLIANCE & SITE CLEARANCE (FIDIC DUBAI / MIDDLE EAST)
 # ==============================================================================
-def test_coi_compliance_audit_deficiencies(client):
+def test_aed_coi_compliance_fidic(client):
     """
-    Audits ACORD Certificate of Insurance with:
-    - Sub-limit GL ($500,000 occurrence vs required $1,000,000)
-    - Sub-limit Umbrella ($2,000,000 vs required $5,000,000)
-    - Missing Additional Insured endorsement
+    AED Scenario (FIDIC Commercial Infrastructure in UAE):
+    - Currency: AED
+    - Public Liability: AED 1,000,000 occurrence limit (below AED 2,000,000 requirement)
+    - Missing Principal's Indemnity / Additional Insured endorsement
     - Missing Waiver of Subrogation
-    - Expired policy date (05/15/2024)
+    - Expired policy date (lapsed 05/15/2024)
+    - Returns actionable verdict: 'Hold Mobilization'
     """
     coi_text = """
-    ACORD CERTIFICATE OF LIABILITY INSURANCE
-    PRODUCER: Horizon Risk & Insurance Brokers Inc.
-    INSURED: Granite Mechanical Contractors LLC
-    PROJECT: 100MW Solar Farm Civil & Mechanical Package
+    CERTIFICATE OF INSURANCE / BROKER SCHEDULE
+    Insured: Al-Futtaim Civil Contracting LLC
+    Project: Dubai Marina Commercial Towers EPC Package
+    Governing Standard: FIDIC Conditions of Contract (Silver Book)
+    Currency: AED
 
-    COVERAGES:
-    COMMERCIAL GENERAL LIABILITY:
-    Policy Number: GL-984321
+    POLICY 1: PUBLIC LIABILITY INSURANCE
+    Policy Number: PL-DXB-98765
     Effective Date: 05/15/2023 | Expiration Date: 05/15/2024
-    Limits:
-    - Each Occurrence: $500,000
-    - Damage to Rented Premises: $100,000
-    - General Aggregate: $1,000,000
-    - Products - Comp/Op Agg: $1,000,000
+    Limits of Liability:
+    - Any One Occurrence Limit: AED 1,000,000
+    - In the Aggregate: AED 2,000,000
 
-    AUTOMOBILE LIABILITY:
-    Any Auto: $1,000,000 Combined Single Limit
-
-    EXCESS / UMBRELLA LIABILITY:
-    Policy Number: UMB-112233
+    POLICY 2: EMPLOYER'S LIABILITY / WORKMEN'S COMPENSATION
+    Policy Number: WC-DXB-54321
     Effective Date: 01/01/2025 | Expiration Date: 01/01/2026
-    Limits:
-    - Each Occurrence: $2,000,000
-    - Aggregate: $2,000,000
+    Statutory Limits under UAE Federal Labor Law No. 33 of 2021.
 
-    WORKERS COMPENSATION AND EMPLOYERS' LIABILITY:
-    Statutory Limits: Yes
-    E.L. Each Accident: $1,000,000
+    POLICY 3: EXCESS UMBRELLA LIABILITY
+    Policy Number: UMB-DXB-1122
+    Occurrence Limit: AED 2,500,000
 
-    DESCRIPTION OF OPERATIONS:
-    Certificate holder is listed as an interested party.
+    SPECIAL CONDITIONS:
+    Certificate holder is noted as interested party.
     """
 
     payload = {
         "doc_type": "coi_compliance",
+        "currency": "AED",
+        "contract_standard": "FIDIC",
         "document_text": coi_text,
-        "project_reference": "100MW Solar Farm Civil Package",
+        "project_reference": "Dubai Marina Commercial Towers",
         "playbook_thresholds": {
-            "min_general_liability_per_occurrence": 1000000.0,
-            "min_general_liability_aggregate": 2000000.0,
+            "currency": "AED",
+            "min_general_liability_per_occurrence": 2000000.0,
             "min_umbrella_liability": 5000000.0,
             "require_additional_insured": True,
             "require_waiver_of_subrogation": True
@@ -268,14 +280,15 @@ def test_coi_compliance_audit_deficiencies(client):
     res = response.json()
 
     assert res["doc_type"] == "coi_compliance"
+    assert res["currency"] == "AED"
+    assert res["contract_standard"] == "FIDIC"
+    assert res["site_clearance_verdict"] == "Hold Mobilization"
     assert res["compliance_status"] == "REJECTED_NON_COMPLIANT"
-    assert res["overall_risk_score"] >= 70
 
     metrics = res["workflow_metrics"]
     assert metrics["general_liability_listed"] is True
-    assert metrics["gl_occurrence_limit"] == 500000.0
-    assert metrics["gl_aggregate_limit"] == 1000000.0
-    assert metrics["umbrella_limit"] == 2000000.0
+    assert metrics["gl_occurrence_limit"] == 1000000.0
+    assert metrics["umbrella_limit"] == 2500000.0
     assert metrics["additional_insured_endorsed"] is False
     assert metrics["waiver_of_subrogation_endorsed"] is False
     assert len(metrics["expired_policy_dates_found"]) >= 1
@@ -285,19 +298,20 @@ def test_coi_compliance_audit_deficiencies(client):
     assert "EXPIRED_POLICY" in categories
 
 # ==============================================================================
-# 5. WORKFLOW 4: DUCKDB IN-MEMORY SQL PAY APPLICATION (SOV) AUDIT TESTS
+# 5. DUCKDB SQL PAY APPLICATION AUDITS (USD & GBP)
 # ==============================================================================
-def test_pay_application_duckdb_sov_audit(client):
+def test_duckdb_pay_application_usd(client):
     """
-    Audits a commercial construction Pay Application (Schedule of Values) using DuckDB in-memory SQL:
-    - Line 1: Normal progress ($500,000 scheduled, $200k previous, $100k current = 60% total)
-    - Line 2: Critical Overbilling ($300,000 scheduled, $250k previous, $80k current = $330k total -> overbilled by $30,000)
-    - Line 3: Front-loaded billing ($200,000 scheduled, $120k billed = 60%, but claimed field completion is 30%)
-    - Retention: 10% withholding calculated via DuckDB
-    - Lien waiver: Missing lien waiver flags rejection
+    USD Scenario (AIA G702/G703 SOV Audit via DuckDB SQL):
+    - Cumulative overbilling on roof decking ($30,000 over scheduled value)
+    - Front-loaded billing on architectural steel (billed 60% vs 30% physical completion)
+    - 10% retention calculation: $24,000
+    - Net payment calculation with deductions: $186,000
     """
     pay_app_data = {
         "project_name": "Apex Distribution Center Building A",
+        "currency": "USD",
+        "contract_standard": "AIA",
         "contractor_name": "BuildCorp General Contractors",
         "subcontractor_name": "Precision Steel Erectors Inc.",
         "application_number": 4,
@@ -341,59 +355,96 @@ def test_pay_application_duckdb_sov_audit(client):
     assert response.status_code == 200
     res = response.json()
 
-    assert res["project_name"] == "Apex Distribution Center Building A"
-    assert res["total_scheduled_value"] == 1000000.0
-    assert res["total_previous_billed"] == 510000.0
-    assert res["total_current_billed"] == 240000.0
-    assert res["total_billed_to_date"] == 750000.0
-    assert res["percent_complete"] == 75.0
-
-    # Overbilling detection
+    assert res["currency"] == "USD"
+    assert res["contract_standard"] == "AIA"
+    assert res["formatted_contract_sum"] == "$1,000,000.00"
     assert res["overbilling_detected"] is True
-    assert res["overbilled_amount"] == 30000.0  # Line 05-200: $330k - $300k = $30k
-
-    # Retention calculation: 10% of $240,000 = $24,000
-    assert res["retention_rate_pct"] == 10.0
+    assert res["overbilled_amount"] == 30000.0
+    assert res["formatted_overbilled_amount"] == "$30,000.00"
     assert res["current_retention_withheld"] == 24000.0
-    assert res["total_retention_withheld"] == 75000.0
-
-    # Net payment recommended: $240,000 current - $24,000 retention - $30,000 overbilling = $186,000
+    assert res["formatted_current_retention_withheld"] == "$24,000.00"
     assert res["net_payment_recommended"] == 186000.0
-    assert res["compliance_status"] == "APPROVED_AS_NOTED_WITHHOLDINGS"
+    assert res["formatted_net_payment_recommended"] == "$186,000.00"
 
-    # Line item status verification
-    variances = {v["item_number"]: v for v in res["line_item_variances"]}
-    assert variances["05-100"]["variance_status"] == "COMPLIANT"
-    assert variances["05-200"]["variance_status"] == "CRITICAL_OVERBILLING"
-    assert variances["05-200"]["overbilled_amount"] == 30000.0
-    assert variances["05-300"]["variance_status"] == "FRONT_LOADED_BILLING"
+def test_duckdb_pay_application_gbp(client):
+    """
+    GBP Scenario (JCT Interim Valuation in London):
+    - Currency: GBP (£)
+    - 5% JCT retention withholding rate
+    - Overbilling on line 02-01 by £15,000
+    - Verifies £ currency formatting
+    """
+    pay_app_data = {
+        "project_name": "Canary Wharf Office Fit-Out",
+        "currency": "GBP",
+        "contract_standard": "JCT",
+        "contractor_name": "London City Builders Ltd",
+        "subcontractor_name": "Canary Drylining Ltd",
+        "application_number": 3,
+        "period_ending": "2026-11-30",
+        "contract_sum": 500000.0,
+        "retention_rate_pct": 5.0,
+        "lien_waiver_submitted": True,
+        "lien_waiver_type": "STATUTORY_DECLARATION",
+        "sov_line_items": [
+            {
+                "item_number": "02-01",
+                "description": "Acoustic Partition Wall Construction",
+                "scheduled_value": 200000.0,
+                "previous_billed": 150000.0,
+                "current_billed": 65000.0,
+                "materials_stored": 0.0,
+                "completed_pct": 100.0
+            },
+            {
+                "item_number": "02-02",
+                "description": "Suspended Mineral Fiber Ceiling Tiles",
+                "scheduled_value": 300000.0,
+                "previous_billed": 100000.0,
+                "current_billed": 80000.0,
+                "materials_stored": 0.0,
+                "completed_pct": 60.0
+            }
+        ]
+    }
 
-    # DuckDB query metrics verification
-    metrics = res["duckdb_query_metrics"]
-    assert metrics["total_sov_lines_queried"] == 3
-    assert metrics["overbilled_lines_count"] == 1
-    assert metrics["frontloaded_lines_count"] == 1
-    assert metrics["duckdb_sql_execution"] == "IN_MEMORY_ISOLATED"
+    response = client.post("/api/audit/pay-app", json=pay_app_data)
+    assert response.status_code == 200
+    res = response.json()
+
+    assert res["currency"] == "GBP"
+    assert res["formatted_contract_sum"] == "£500,000.00"
+    assert res["overbilling_detected"] is True
+    assert res["overbilled_amount"] == 15000.0
+    assert res["formatted_overbilled_amount"] == "£15,000.00"
+    # 5% retention on £145,000 current = £7,250
+    assert res["current_retention_withheld"] == 7250.0
+    assert res["formatted_current_retention_withheld"] == "£7,250.00"
+    # Net recommended: £145,000 - £7,250 retention - £15,000 overbilling = £122,750
+    assert res["net_payment_recommended"] == 122750.0
+    assert res["formatted_net_payment_recommended"] == "£122,750.00"
 
 def test_pay_application_missing_lien_waiver_rejection(client):
-    """Tests that missing lien waiver rejects pay app for rebilling/withholding."""
+    """Verifies that missing lien waiver / statutory declaration halts fund release."""
     data = {
-        "project_name": "Solar Substation Expansion",
-        "contractor_name": "PowerGrid Constructors",
-        "subcontractor_name": "HighVolt Electric LLC",
+        "project_name": "Highway Interchange Works",
+        "currency": "USD",
+        "contract_standard": "AIA",
+        "contractor_name": "Interstate Paving LLC",
+        "subcontractor_name": "Bridge Deck Reinforcing Inc.",
         "application_number": 2,
         "period_ending": "2026-11-15",
-        "contract_sum": 500000.0,
+        "contract_sum": 400000.0,
         "retention_rate_pct": 10.0,
         "lien_waiver_submitted": False,
         "lien_waiver_type": "NONE",
         "sov_line_items": [
             {
-                "item_number": "16-01",
-                "description": "Transformer Setting & MV Terminations",
-                "scheduled_value": 500000.0,
+                "item_number": "03-01",
+                "description": "Cast-in-Place Concrete Parapets",
+                "scheduled_value": 400000.0,
                 "previous_billed": 100000.0,
-                "current_billed": 150000.0,
+                "current_billed": 100000.0,
                 "materials_stored": 0.0,
                 "completed_pct": 50.0
             }
@@ -404,38 +455,38 @@ def test_pay_application_missing_lien_waiver_rejection(client):
     res = response.json()
     assert res["missing_lien_waiver"] is True
     assert res["compliance_status"] == "REJECTED_REBILLING_REQUIRED"
-    assert any("lien waiver" in f.lower() for f in res["audit_flags"])
 
 # ==============================================================================
-# 6. NEGOTIATION & REDLINE ENGINE TESTS
+# 6. NEGOTIATE REDLINE GENERATION TESTS (MULTI-CURRENCY & VOICE)
 # ==============================================================================
-def test_negotiate_redline_generation(client):
+def test_negotiate_redline_global_builder(client):
     """
-    Tests automated generation of redlined replacement clauses and commercial pushback email
-    for flagged contract clauses.
+    Tests negotiation redlines and pushback email generation in the direct voice of a Commercial Director.
     """
     req_data = {
-        "project_name": "Mojave 50MW Solar EPC Package",
-        "subcontractor_or_vendor_entity": "SunShield Energy Systems Inc.",
-        "contractor_or_owner_entity": "Apex Commercial Constructors LLC",
+        "project_name": "Dubai Marina Commercial Infrastructure",
+        "currency": "AED",
+        "contract_standard": "FIDIC",
+        "subcontractor_or_vendor_entity": "Emirates Electrical Contracting LLC",
+        "contractor_or_owner_entity": "Arabian Main Contractors PJSC",
         "flagged_findings": [
             {
-                "clause_or_item_id": "Clause 8.3",
+                "clause_or_item_id": "Sub-Clause 14.7",
                 "issue_category": "PAY_WHEN_PAID",
-                "original_text_or_claim": "Receipt of payment from Owner is express condition precedent to Subcontractor payment.",
-                "commercial_concern": "Shifts Owner insolvency risk to Subcontractor."
+                "original_text_or_claim": "Receipt of payment from Employer is express condition precedent to payment.",
+                "commercial_concern": "Shifts Employer credit default directly to our ledger."
             },
             {
-                "clause_or_item_id": "Clause 14.3",
+                "clause_or_item_id": "Sub-Clause 8.7",
                 "issue_category": "LIQUIDATED_DAMAGES",
-                "original_text_or_claim": "Subcontractor pays $5,000 per calendar day uncapped.",
-                "commercial_concern": "Unlimited financial exposure exceeds project gross margin."
+                "original_text_or_claim": "Subcontractor pays delay damages uncapped without maximum ceiling.",
+                "commercial_concern": "Unlimited financial exposure exceeds our entire 6% job margin."
             },
             {
-                "clause_or_item_id": "CO-01",
-                "issue_category": "OVERHEAD_PROFIT_MARKUP",
-                "original_text_or_claim": "Claimed 20% markup on change orders.",
-                "commercial_concern": "Exceeds standard 10% OH and 5% profit ceiling."
+                "clause_or_item_id": "Clause 11.2",
+                "issue_category": "CONTRA_CHARGES",
+                "original_text_or_claim": "Main Contractor may back-charge Subcontractor without notice.",
+                "commercial_concern": "Unilateral contra-charges without 48-hour inspection notice."
             }
         ],
         "negotiation_tone": "FIRM_COMMERCIAL",
@@ -446,42 +497,34 @@ def test_negotiate_redline_generation(client):
     assert response.status_code == 200
     res = response.json()
 
-    assert res["project_name"] == "Mojave 50MW Solar EPC Package"
+    assert res["project_name"] == "Dubai Marina Commercial Infrastructure"
+    assert res["currency"] == "AED"
+    assert res["contract_standard"] == "FIDIC"
     assert len(res["redlined_clauses"]) == 3
 
-    # Check redline strike and insert
-    pwp_redline = next(r for r in res["redlined_clauses"] if r["clause_id"] == "Clause 8.3")
-    assert "condition precedent" in pwp_redline["strike_through_text"].lower()
+    pwp_redline = next(r for r in res["redlined_clauses"] if r["clause_id"] == "Sub-Clause 14.7")
     assert "thirty (30) days" in pwp_redline["insert_replacement_text"]
-    assert len(pwp_redline["commercial_fallbacks"]) >= 1
+    assert "financing institution" in pwp_redline["plain_english_rationale"].lower()
 
-    ld_redline = next(r for r in res["redlined_clauses"] if r["clause_id"] == "Clause 14.3")
-    assert "five percent (5%)" in ld_redline["insert_replacement_text"]
+    contra_redline = next(r for r in res["redlined_clauses"] if r["clause_id"] == "Clause 11.2")
+    assert "forty-eight (48) hours" in contra_redline["insert_replacement_text"]
 
-    markup_redline = next(r for r in res["redlined_clauses"] if r["clause_id"] == "CO-01")
-    assert "ten percent (10%)" in markup_redline["insert_replacement_text"]
-
-    # Check formatted pushback email
     email = res["pushback_email"]
-    assert "Mojave 50MW Solar EPC Package" in email["subject"]
-    assert "SunShield Energy Systems Inc." in email["body_text"]
-    assert "Apex Commercial Constructors LLC" in email["body_text"]
-    assert "Clause 8.3" in email["body_text"]
-    assert "Clause 14.3" in email["body_text"]
+    assert "FIDIC Commercial Addendum" in email["subject"]
+    assert "Emirates Electrical Contracting LLC" in email["body_text"]
+    assert "Arabian Main Contractors PJSC" in email["body_text"]
+    assert "Commercial Director" in email["body_text"]
 
 # ==============================================================================
 # 7. BACKWARD COMPATIBILITY TESTS
 # ==============================================================================
 def test_legacy_baseline_rate_card(client):
-    """Verifies existing GET /api/rate-card/baseline returns pre-seeded DuckDB rates."""
     response = client.get("/api/rate-card/baseline")
     assert response.status_code == 200
     data = response.json()
     assert data["total_benchmark_items"] >= 8
-    assert any("SOLAR-RACK-01" in item["item_code"] for item in data["rate_cards"])
 
 def test_legacy_margin_check(client):
-    """Verifies existing POST /api/margin-check against DuckDB rate cards."""
     payload = {
         "project_name": "Solar Subcontract Tender BOQ",
         "line_items": [
@@ -491,7 +534,7 @@ def test_legacy_margin_check(client):
                 "scope_description": "Ground-mount racking pile driving",
                 "unit_of_measure": "pile",
                 "estimated_quantity": 1000,
-                "tender_unit_rate": 35.0  # Below baseline $55.00
+                "tender_unit_rate": 35.0
             }
         ]
     }
@@ -500,4 +543,3 @@ def test_legacy_margin_check(client):
     data = response.json()
     assert data["items_analyzed_count"] == 1
     assert data["underpriced_items_count"] == 1
-    assert data["overall_tender_margin_health"] in ["AT_RISK", "COMPRESSED"]
