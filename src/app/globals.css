@@ -3,33 +3,65 @@
 @tailwind utilities;
 
 :root {
-  --foreground-rgb: 248, 250, 252;
-  --background-start-rgb: 2, 6, 23;
-  --background-end-rgb: 15, 23, 42;
+  --canvas-bg: #F7F5F2;
+  --card-bg: #FFFFFF;
+  --border-stone: #E4DFD8;
+  --ink-charcoal: #1E2022;
+  --taupe-muted: #64615C;
+  --gold-accent: #A6854E;
 }
 
 body {
-  color: rgb(var(--foreground-rgb));
-  background: #090d16;
-  min-height: 100vh;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  background-color: #F7F5F2;
+  color: #1E2022;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom scrollbars */
+/* Custom subtle architectural scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: #F7F5F2;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #334155;
-  border-radius: 4px;
+  background: #D9D4CC;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: #B8B2A7;
+}
+
+/* Print styling for 1-click executive PDF export */
+@media print {
+  body {
+    background-color: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  
+  header, 
+  nav, 
+  .no-print,
+  button:not(.print-include) {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-page-break {
+    page-break-after: always;
+  }
+
+  .card-print {
+    box-shadow: none !important;
+    border: 1px solid #D1D5DB !important;
+  }
 }

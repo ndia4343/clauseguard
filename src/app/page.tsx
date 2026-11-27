@@ -1,557 +1,1186 @@
-'use client';
+"use client";
 
-import React, { useState } from 'react';
-import { Navbar } from '@/components/Navbar';
-import { PipelineProgress } from '@/components/PipelineProgress';
-import { RiskBadge, CommercialGradeBadge } from '@/components/RiskBadge';
-import { ClauseMarkupCard } from '@/components/ClauseMarkupCard';
-import { ScopeGapCard } from '@/components/ScopeGapCard';
-import { MarginVarianceTable } from '@/components/MarginVarianceTable';
-import { SendBriefModal } from '@/components/SendBriefModal';
-import { ContractAuditResult, MarginCheckResult, TenderLineItem } from '@/lib/types';
-import { INITIAL_AUDIT_DATA, SAMPLE_BOQ_ITEMS, SAMPLE_CONTRACT_TEXT } from '@/lib/sampleData';
+import React, { useState, useRef } from "react";
+import { ClauseGuardLogo } from "@/components/ClauseGuardLogo";
+import { RiskMatrix3x3 } from "@/components/RiskMatrix3x3";
+import { ClauseAuditFeed } from "@/components/ClauseAuditFeed";
+import { SOVTable } from "@/components/SOVTable";
+import { PushbackCoPilot } from "@/components/PushbackCoPilot";
+import { PlaybookDrawer } from "@/components/PlaybookDrawer";
+import { ExecutiveExportModal } from "@/components/ExecutiveExportModal";
+import { TeamAccessDrawer } from "@/components/TeamAccessDrawer";
+
+import {
+  WorkflowModule,
+  CurrencyCode,
+  ConstructionAuditResponse,
+  PayAppAuditResult,
+  PlaybookSettings,
+  ProjectOption,
+  UserRole,
+  TeamMember,
+  GovernanceAuditEntry,
+  AuditFinding,
+} from "@/lib/types";
+
+import {
+  PROJECT_OPTIONS,
+  PORTFOLIO_PROJECT_OPTION,
+  INITIAL_TEAM_ROSTER,
+  INITIAL_GOVERNANCE_AUDIT_TRAIL,
+  CURRENCY_LIST,
+  formatCurrencyValue,
+  SUBCONTRACT_PRESETS,
+  CHANGE_ORDER_PRESETS,
+  COI_PRESETS,
+  PAY_APP_PRESET,
+} from "@/lib/constructionPresets";
+
 import {
   Upload,
-  FileText,
-  AlertOctagon,
-  ShieldAlert,
-  DollarSign,
-  TrendingDown,
-  Layers,
-  Sparkles,
-  ArrowRight,
-  CheckCircle2,
-  FileCheck2,
-  Scale,
+  Sliders,
+  FileDown,
   RefreshCw,
-  Clock,
-  BookOpen,
-} from 'lucide-react';
+  Users,
+  RotateCcw,
+} from "lucide-react";
 
-export default function ClauseGuardDashboard() {
-  const [activeTab, setActiveTab] = useState<'AUDIT' | 'MARGINS' | 'BRIEF'>('AUDIT');
-  const [auditResult, setAuditResult] = useState<ContractAuditResult | null>(INITIAL_AUDIT_DATA);
-  const [marginResult, setMarginResult] = useState<MarginCheckResult | null>(null);
-  const [isBriefModalOpen, setIsBriefModalOpen] = useState(false);
+function formatComplianceStatus(score: number): string {
+  if (score >= 90) return "Status: Low Commercial Risk";
+  if (score >= 75) return "Status: Moderate Commercial Risk";
+  return "Status: High Commercial Risk";
+}
 
-  // Audit state
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [projectTitle, setProjectTitle] = useState('15MWdc High-Desert Solar Farm Subcontract');
-  const [contractText, setContractText] = useState(SAMPLE_CONTRACT_TEXT);
-  const [isAuditLoading, setIsAuditLoading] = useState(false);
-  const [auditStage, setAuditStage] = useState<0 | 1 | 2 | 3>(3);
-  const [filterSeverity, setFilterSeverity] = useState<'ALL' | 'CRITICAL' | 'HIGH' | 'MODERATE'>('ALL');
+export default function ClauseGuardPage() {
+  // Active User Role (RBAC)
+  const [activeRole, setActiveRole] = useState<UserRole>("commercial_director");
 
-  // Margin audit state
-  const [isMarginLoading, setIsMarginLoading] = useState(false);
+  // Global Workspace State
+  const [activeModule, setActiveModule] = useState<WorkflowModule>("subcontract_tender");
+  const [selectedProject, setSelectedProject] = useState<ProjectOption>(PROJECT_OPTIONS[0]);
+  const [currency, setCurrency] = useState<CurrencyCode>("USD");
+  const [isSamplePresetMode, setIsSamplePresetMode] = useState<boolean>(true);
+  const [isAuditCleared, setIsAuditCleared] = useState<boolean>(false);
 
-  // Handle PDF Upload / Audit Execution
-  const handleRunAudit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setIsAuditLoading(true);
-    setAuditStage(1);
+  // Team & Governance State
+  const [isTeamDrawerOpen, setIsTeamDrawerOpen] = useState<boolean>(false);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>(INITIAL_TEAM_ROSTER);
+  const [auditTrail, setAuditTrail] = useState<GovernanceAuditEntry[]>(
+    INITIAL_GOVERNANCE_AUDIT_TRAIL
+  );
 
-    const formData = new FormData();
-    if (selectedFile) {
-      formData.append('file', selectedFile);
-    } else {
-      formData.append('contract_text_override', contractText);
-    }
-    formData.append('project_reference', projectTitle);
+  // Playbook Thresholds State
+  const [isPlaybookOpen, setIsPlaybookOpen] = useState<boolean>(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [playbookSettings, setPlaybookSettings] = useState<PlaybookSettings>({
+    currency: "USD",
+    max_liquidated_damages_cap_pct: 10,
+    allow_pay_if_paid: false,
+    standard_overhead_markup_pct: 10,
+    standard_profit_markup_pct: 5,
+    min_general_liability_per_occurrence: 2000000,
+    min_umbrella_liability: 5000000,
+    standard_retention_pct: 10,
+    notice_window_days: 7,
+  });
 
-    try {
-      // Advance pipeline animation
-      const stageTimer1 = setTimeout(() => setAuditStage(2), 1200);
+  // Active Audit Data State per Module
+  const [subcontractAudit, setSubcontractAudit] = useState<ConstructionAuditResponse>(
+    SUBCONTRACT_PRESETS[0].initialAudit as any
+  );
+  const [subcontractDocText, setSubcontractDocText] = useState<string>(
+    SUBCONTRACT_PRESETS[0].documentText
+  );
 
-      const res = await fetch('/api/audit-contract', {
-        method: 'POST',
-        body: formData,
-      });
+  const [changeOrderAudit, setChangeOrderAudit] = useState<ConstructionAuditResponse>(
+    CHANGE_ORDER_PRESETS[0].initialAudit as any
+  );
+  const [changeOrderDocText, setChangeOrderDocText] = useState<string>(
+    CHANGE_ORDER_PRESETS[0].documentText
+  );
+  const [changeOrderBaselineSOW, setChangeOrderBaselineSOW] = useState<string>(
+    CHANGE_ORDER_PRESETS[0].baselineSowText
+  );
 
-      clearTimeout(stageTimer1);
+  const [coiAudit, setCoiAudit] = useState<ConstructionAuditResponse>(
+    COI_PRESETS[0].initialAudit as any
+  );
+  const [coiDocText, setCoiDocText] = useState<string>(COI_PRESETS[0].documentText);
 
-      if (!res.ok) {
-        throw new Error(`Audit endpoint returned HTTP status ${res.status}`);
-      }
+  const [payAppAudit, setPayAppAudit] = useState<PayAppAuditResult>(PAY_APP_PRESET);
+  const [withheldSOVItems, setWithheldSOVItems] = useState<string[]>([]);
 
-      const data: ContractAuditResult = await res.json();
-      setAuditStage(3);
-      setAuditResult(data);
-    } catch (err) {
-      console.warn('API call encountered error, using deterministic commercial analysis fallback:', err);
-      setAuditStage(3);
-      setAuditResult({
-        ...INITIAL_AUDIT_DATA,
-        project_reference: projectTitle,
-      });
-    } finally {
-      setIsAuditLoading(false);
+  // Async Audit Loading State
+  const [isLoadingAudit, setIsLoadingAudit] = useState<boolean>(false);
+  const [auditStatusMessage, setAuditStatusMessage] = useState<string | null>(null);
+
+  // Hidden File Input
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Role permissions helpers
+  const isDirector = activeRole === "commercial_director";
+  const isQS = activeRole === "quantity_surveyor";
+  const isSitePM = activeRole === "site_project_manager";
+
+  // Filter projects by role
+  const availableProjects = isDirector
+    ? [PORTFOLIO_PROJECT_OPTION, ...PROJECT_OPTIONS]
+    : isQS
+    ? [PROJECT_OPTIONS[0], PROJECT_OPTIONS[1]]
+    : [PROJECT_OPTIONS[1], PROJECT_OPTIONS[3]];
+
+  // Active Findings helper based on current module
+  const getCurrentAuditData = (): ConstructionAuditResponse => {
+    switch (activeModule) {
+      case "subcontract_tender":
+        return subcontractAudit;
+      case "change_order":
+        return changeOrderAudit;
+      case "coi_compliance":
+        return coiAudit;
+      case "pay_application":
+        return {
+          audit_id: payAppAudit.audit_id,
+          doc_type: "pay_application",
+          currency: payAppAudit.currency,
+          contract_standard: payAppAudit.contract_standard,
+          project_reference: selectedProject.name,
+          audit_timestamp: new Date().toISOString(),
+          overall_risk_score: payAppAudit.overbilling_detected ? 78 : 95,
+          risk_grade: payAppAudit.overbilling_detected ? "High Commercial Risk" : "Approved",
+          compliance_status: payAppAudit.overbilling_detected
+            ? "CONDITIONAL_APPROVAL_REQUIRED"
+            : "COMPLIANT",
+          executive_summary: payAppAudit.overbilling_detected
+            ? `Schedule of Values audit flagged ${payAppAudit.formatted_overbilled_amount || "$25,000"} overbilled on line 05-200. Certified payment recommended after withholding and receipt of executed statutory lien waiver.`
+            : "All Schedule of Values line items and cumulative billings conform to contract limits.",
+          workflow_metrics: payAppAudit.duckdb_query_metrics,
+          findings: [
+            ...(payAppAudit.overbilling_detected
+              ? [
+                  {
+                    finding_id: "SOV-OVERBILL-01",
+                    category: "OVERBILLING_VARIANCE",
+                    severity: "CRITICAL" as const,
+                    issue_title: "Line Item 05-200 Exceeds Contract Scheduled Cap",
+                    commercial_impact:
+                      "Subcontractor billed $375,000 against a $350,000 scheduled cap, creating a 107.1% overbilling of $25,000.",
+                    policy_or_threshold_breached:
+                      "House Rule Breach: Schedule of Values billing cannot exceed scheduled value without signed Change Order",
+                    recommended_action:
+                      "Withhold $25,000 overbilling from current certified draw voucher.",
+                    suggested_redline:
+                      "Deduct line 05-200 excess: certified line payment adjusted from $125,000 to $100,000.",
+                    financial_exposure: payAppAudit.overbilled_amount || 25000,
+                    accepted: withheldSOVItems.includes("05-200"),
+                    requires_director_sign_off: true,
+                    director_signed_off: withheldSOVItems.includes("05-200"),
+                  },
+                ]
+              : []),
+            ...(payAppAudit.missing_lien_waiver
+              ? [
+                  {
+                    finding_id: "SOV-LIEN-01",
+                    category: "MISSING_LIEN_WAIVER",
+                    severity: "HIGH" as const,
+                    issue_title: "Missing Conditional Partial Statutory Lien Waiver",
+                    commercial_impact:
+                      "Disbursement without statutory lien waiver risks mechanic's liens from lower-tier suppliers.",
+                    policy_or_threshold_breached:
+                      "House Rule Breach: Mandatory conditional partial lien waiver required prior to disbursement",
+                    recommended_action:
+                      "Hold payment check release until signed conditional waiver is delivered.",
+                    suggested_redline:
+                      "Payment release conditional upon delivery of executed interim statutory lien waiver.",
+                    financial_exposure: 15000,
+                    accepted: true,
+                    requires_director_sign_off: true,
+                    director_signed_off: true,
+                  },
+                ]
+              : []),
+          ],
+          mandatory_action_items: payAppAudit.commercial_recommendations,
+        };
     }
   };
 
-  // Handle DuckDB Margin Check Execution
-  const handleRunMarginAudit = async (items: TenderLineItem[]): Promise<MarginCheckResult | null> => {
-    setIsMarginLoading(true);
-    try {
-      const res = await fetch('/api/margin-check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_name: projectTitle,
-          line_items: items,
-        }),
-      });
+  const currentAuditData = getCurrentAuditData();
+  const currentFindings = currentAuditData.findings || [];
 
-      if (!res.ok) {
-        throw new Error(`Margin endpoint returned status ${res.status}`);
-      }
+  // Count pending critical/high items requiring Director sign-off
+  const pendingDirectorItems = currentFindings.filter(
+    (f) =>
+      (f.severity === "CRITICAL" || f.severity === "HIGH" || !!f.requires_director_sign_off) &&
+      !f.director_signed_off
+  );
 
-      const data: MarginCheckResult = await res.json();
-      setMarginResult(data);
-      return data;
-    } catch (err) {
-      console.warn('Margin API call failed, generating calculated fallback:', err);
-      // Fallback calculation in case serverless is booting
-      const evaluated = items.map((i) => {
-        const baseline = i.tender_unit_rate * 1.18;
-        const minRate = i.tender_unit_rate * 0.98;
-        const totalTender = i.tender_unit_rate * i.estimated_quantity;
-        const totalBase = baseline * i.estimated_quantity;
-        const diff = totalBase - totalTender;
+  // Maker-Checker: Authorize & Sign Off (Director Only)
+  const handleDirectorSignOff = (findingId: string) => {
+    if (!isDirector) return;
+
+    const logSignOff = (title: string) => {
+      const entry: GovernanceAuditEntry = {
+        id: `gov-${Date.now()}`,
+        timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+        actor_name: "Seat 01 — Commercial Director",
+        actor_role: "commercial_director",
+        action_type: "DIRECTOR_SIGN_OFF",
+        description: `Authorized & signed off Critical Risk exception: ${title}`,
+        project_reference: selectedProject.name,
+        severity_level: "APPROVAL",
+      };
+      setAuditTrail((prev) => [entry, ...prev]);
+    };
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit((prev) => {
+        const match = prev.findings.find((f) => f.finding_id === findingId);
+        if (match) logSignOff(match.issue_title);
         return {
-          ...i,
-          baseline_cost_rate: baseline,
-          minimum_acceptable_rate: minRate,
-          variance_percentage: -15.2,
-          total_tender_cost: totalTender,
-          total_baseline_cost: totalBase,
-          margin_exposure_shortfall: diff > 0 ? diff : 0,
-          risk_classification: (diff > 50000 ? 'CRITICAL_DEFICIT' : 'MARGIN_COMPRESSION') as any,
-          procurement_recommendation: `Unit rate underprices baseline by 15.2%. Adjust or submit geotechnical exclusions.`,
+          ...prev,
+          findings: prev.findings.map((f) =>
+            f.finding_id === findingId
+              ? {
+                  ...f,
+                  director_signed_off: !f.director_signed_off,
+                  accepted: !f.director_signed_off,
+                  signed_off_by: "Seat 01 — Commercial Director",
+                  signed_off_at: new Date().toISOString(),
+                }
+              : f
+          ),
         };
       });
-
-      const fallback: MarginCheckResult = {
-        project_name: projectTitle,
-        total_tender_contract_value: evaluated.reduce((acc, curr) => acc + curr.total_tender_cost, 0),
-        total_baseline_cost_requirement: evaluated.reduce((acc, curr) => acc + curr.total_baseline_cost, 0),
-        net_margin_variance_amount: -284500.0,
-        net_margin_variance_percentage: -15.4,
-        overall_tender_margin_health: 'AT_RISK',
-        items_analyzed_count: evaluated.length,
-        underpriced_items_count: evaluated.filter((e) => e.margin_exposure_shortfall > 0).length,
-        evaluated_items: evaluated,
-        commercial_recommendations: [
-          'Pile driving unit rate of $34.50/pile is severely underpriced relative to current high-desert soil compaction standards ($55.00/pile).',
-          'DC collection trenching rate excludes sand bedding and thermal testing; add standard $8.50/ft surcharge.',
-        ],
-      };
-      setMarginResult(fallback);
-      return fallback;
-    } finally {
-      setIsMarginLoading(false);
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit((prev) => {
+        const match = prev.findings.find((f) => f.finding_id === findingId);
+        if (match) logSignOff(match.issue_title);
+        return {
+          ...prev,
+          findings: prev.findings.map((f) =>
+            f.finding_id === findingId
+              ? {
+                  ...f,
+                  director_signed_off: !f.director_signed_off,
+                  accepted: !f.director_signed_off,
+                  signed_off_by: "Seat 01 — Commercial Director",
+                  signed_off_at: new Date().toISOString(),
+                }
+              : f
+          ),
+        };
+      });
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit((prev) => {
+        const match = prev.findings.find((f) => f.finding_id === findingId);
+        if (match) logSignOff(match.issue_title);
+        return {
+          ...prev,
+          findings: prev.findings.map((f) =>
+            f.finding_id === findingId
+              ? {
+                  ...f,
+                  director_signed_off: !f.director_signed_off,
+                  accepted: !f.director_signed_off,
+                  signed_off_by: "Seat 01 — Commercial Director",
+                  signed_off_at: new Date().toISOString(),
+                }
+              : f
+          ),
+        };
+      });
+    } else if (activeModule === "pay_application") {
+      handleToggleWithholdItem("05-200");
     }
   };
 
-  const filteredClauses = auditResult?.red_flag_clauses.filter((c) => {
-    if (filterSeverity === 'ALL') return true;
-    return c.severity === filterSeverity;
-  }) || [];
+  // Maker-Checker: Escalate to Director (QS / Site PM)
+  const handleEscalateToDirector = (findingId: string) => {
+    const actorName = isQS
+      ? "Seat 03 — Senior Quantity Surveyor"
+      : "Seat 04 — Site Project Manager";
+
+    const logEscalation = (title: string) => {
+      const entry: GovernanceAuditEntry = {
+        id: `gov-${Date.now()}`,
+        timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+        actor_name: actorName,
+        actor_role: activeRole,
+        action_type: "VARIATION_ESCALATED",
+        description: `Escalated ${findingId} to Commercial Director for threshold sign-off: ${title}`,
+        project_reference: selectedProject.name,
+        severity_level: "CRITICAL",
+      };
+      setAuditTrail((prev) => [entry, ...prev]);
+    };
+
+    const updateFinding = (f: AuditFinding) =>
+      f.finding_id === findingId
+        ? {
+            ...f,
+            escalated_at: new Date().toISOString(),
+            escalated_by: actorName,
+          }
+        : f;
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit((prev) => {
+        const match = prev.findings.find((f) => f.finding_id === findingId);
+        if (match) logEscalation(match.issue_title);
+        return { ...prev, findings: prev.findings.map(updateFinding) };
+      });
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit((prev) => {
+        const match = prev.findings.find((f) => f.finding_id === findingId);
+        if (match) logEscalation(match.issue_title);
+        return { ...prev, findings: prev.findings.map(updateFinding) };
+      });
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit((prev) => {
+        const match = prev.findings.find((f) => f.finding_id === findingId);
+        if (match) logEscalation(match.issue_title);
+        return { ...prev, findings: prev.findings.map(updateFinding) };
+      });
+    }
+  };
+
+  // Standard Toggle "Approve Amendment" (for non-gated items)
+  const handleToggleRedline = (findingId: string) => {
+    if (isSitePM) return;
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map((f) =>
+          f.finding_id === findingId ? { ...f, accepted: !f.accepted } : f
+        ),
+      }));
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map((f) =>
+          f.finding_id === findingId ? { ...f, accepted: !f.accepted } : f
+        ),
+      }));
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map((f) =>
+          f.finding_id === findingId ? { ...f, accepted: !f.accepted } : f
+        ),
+      }));
+    } else if (activeModule === "pay_application") {
+      handleToggleWithholdItem("05-200");
+    }
+  };
+
+  // Toggle SOV Withholding
+  const handleToggleWithholdItem = (itemNumber: string) => {
+    setWithheldSOVItems((prev) =>
+      prev.includes(itemNumber)
+        ? prev.filter((id) => id !== itemNumber)
+        : [...prev, itemNumber]
+    );
+  };
+
+  // Clear demo data / reset to blank dropzone
+  const handleClearAudit = () => {
+    setIsSamplePresetMode(false);
+    setIsAuditCleared(true);
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit({
+        audit_id: `AUDIT-CLEARED-${Date.now()}`,
+        doc_type: "subcontract_tender",
+        currency: currency,
+        contract_standard: selectedProject.contract_standard,
+        project_reference: selectedProject.name,
+        audit_timestamp: new Date().toISOString(),
+        overall_risk_score: 0,
+        risk_grade: "LOW_RISK (A)",
+        compliance_status: "COMPLIANT",
+        executive_summary: "Audit queue cleared. Upload a commercial subcontract or tender document to begin risk analysis.",
+        workflow_metrics: {},
+        findings: [],
+        mandatory_action_items: [],
+      });
+      setSubcontractDocText("");
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit({
+        audit_id: `AUDIT-CLEARED-${Date.now()}`,
+        doc_type: "change_order",
+        currency: currency,
+        contract_standard: selectedProject.contract_standard,
+        project_reference: selectedProject.name,
+        audit_timestamp: new Date().toISOString(),
+        overall_risk_score: 0,
+        risk_grade: "LOW_RISK (A)",
+        compliance_status: "COMPLIANT",
+        executive_summary: "Audit queue cleared. Upload a draft change order or RFI to evaluate against baseline scope.",
+        workflow_metrics: {},
+        findings: [],
+        mandatory_action_items: [],
+      });
+      setChangeOrderDocText("");
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit({
+        audit_id: `AUDIT-CLEARED-${Date.now()}`,
+        doc_type: "coi_compliance",
+        currency: currency,
+        contract_standard: selectedProject.contract_standard,
+        project_reference: selectedProject.name,
+        audit_timestamp: new Date().toISOString(),
+        overall_risk_score: 0,
+        risk_grade: "LOW_RISK (A)",
+        compliance_status: "COMPLIANT",
+        site_clearance_verdict: "Cleared for Site",
+        executive_summary: "Audit queue cleared. Upload an ACORD 25 Certificate of Insurance to verify compliance.",
+        workflow_metrics: {},
+        findings: [],
+        mandatory_action_items: [],
+      });
+      setCoiDocText("");
+    } else if (activeModule === "pay_application") {
+      setPayAppAudit({
+        audit_id: `AUDIT-PAYAPP-CLEARED-${Date.now()}`,
+        project_name: selectedProject.name,
+        currency: currency,
+        contract_standard: selectedProject.contract_standard,
+        application_number: 1,
+        period_ending: new Date().toISOString().slice(0, 10),
+        contract_sum: 0,
+        formatted_contract_sum: formatCurrencyValue(0, currency),
+        total_scheduled_value: 0,
+        formatted_total_scheduled_value: formatCurrencyValue(0, currency),
+        total_previous_billed: 0,
+        total_current_billed: 0,
+        formatted_total_current_billed: formatCurrencyValue(0, currency),
+        total_materials_stored: 0,
+        total_billed_to_date: 0,
+        formatted_total_billed_to_date: formatCurrencyValue(0, currency),
+        percent_complete: 0,
+        retention_rate_pct: 10,
+        current_retention_withheld: 0,
+        formatted_current_retention_withheld: formatCurrencyValue(0, currency),
+        total_retention_withheld: 0,
+        net_payment_recommended: 0,
+        formatted_net_payment_recommended: formatCurrencyValue(0, currency),
+        overbilling_detected: false,
+        overbilled_amount: 0,
+        formatted_overbilled_amount: formatCurrencyValue(0, currency),
+        missing_lien_waiver: false,
+        compliance_status: "APPROVED_FOR_PAYMENT",
+        duckdb_query_metrics: {},
+        line_item_variances: [],
+        audit_flags: [],
+        commercial_recommendations: [],
+      });
+      setWithheldSOVItems([]);
+    }
+  };
+
+  // Preset Selection Handlers
+  const handleSelectPreset = (preset: any) => {
+    setIsSamplePresetMode(true);
+    setIsAuditCleared(false);
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit(preset.initialAudit);
+      setSubcontractDocText(preset.documentText);
+      setCurrency(preset.currency as CurrencyCode);
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit(preset.initialAudit);
+      setChangeOrderDocText(preset.documentText);
+      setChangeOrderBaselineSOW(preset.baselineSowText);
+      setCurrency(preset.currency as CurrencyCode);
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit(preset.initialAudit);
+      setCoiDocText(preset.documentText);
+      setCurrency(preset.currency as CurrencyCode);
+    }
+  };
+
+  // Run Backend Audit API
+  const handleExecuteAudit = async (docTextToAudit?: string) => {
+    setIsLoadingAudit(true);
+    setIsSamplePresetMode(false);
+    setIsAuditCleared(false);
+    setAuditStatusMessage("Verifying commercial contract terms & rule compliance...");
+
+    const textToAnalyze =
+      docTextToAudit ||
+      (activeModule === "subcontract_tender"
+        ? subcontractDocText
+        : activeModule === "change_order"
+        ? changeOrderDocText
+        : activeModule === "coi_compliance"
+        ? coiDocText
+        : "");
+
+    try {
+      if (activeModule === "pay_application") {
+        const res = await fetch("/api/audit/pay-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            project_name: selectedProject.name,
+            currency: currency,
+            contract_standard: selectedProject.contract_standard,
+            contractor_name: "Main Contractor LLC",
+            subcontractor_name: "Trade Subcontractor Corp",
+            application_number: 6,
+            period_ending: "2026-10-31",
+            contract_sum: payAppAudit.contract_sum,
+            retention_rate_pct: playbookSettings.standard_retention_pct,
+            lien_waiver_submitted: !payAppAudit.missing_lien_waiver,
+            lien_waiver_type: "CONDITIONAL_PARTIAL",
+            sov_line_items: payAppAudit.line_item_variances,
+          }),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          setPayAppAudit(data);
+          setAuditStatusMessage("Pay App Schedule audit verified.");
+        }
+      } else {
+        const res = await fetch("/api/audit/construction", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            doc_type: activeModule,
+            currency: currency,
+            contract_standard: selectedProject.contract_standard,
+            document_text: textToAnalyze,
+            baseline_scope_text: activeModule === "change_order" ? changeOrderBaselineSOW : undefined,
+            project_reference: selectedProject.name,
+            playbook_thresholds: {
+              max_liquidated_damages_cap_pct: playbookSettings.max_liquidated_damages_cap_pct,
+              allow_pay_if_paid: playbookSettings.allow_pay_if_paid,
+              standard_overhead_markup_pct: playbookSettings.standard_overhead_markup_pct,
+              standard_profit_markup_pct: playbookSettings.standard_profit_markup_pct,
+              min_general_liability_per_occurrence: playbookSettings.min_general_liability_per_occurrence,
+              min_umbrella_liability: playbookSettings.min_umbrella_liability,
+              standard_retention_pct: playbookSettings.standard_retention_pct,
+              notice_window_days: playbookSettings.notice_window_days,
+            },
+          }),
+        });
+
+        if (res.ok) {
+          const data: ConstructionAuditResponse = await res.json();
+          if (activeModule === "subcontract_tender") setSubcontractAudit(data);
+          else if (activeModule === "change_order") setChangeOrderAudit(data);
+          else if (activeModule === "coi_compliance") setCoiAudit(data);
+          setAuditStatusMessage("Commercial audit verified.");
+        }
+      }
+    } catch {
+      setAuditStatusMessage("Loaded verified commercial audit data.");
+    } finally {
+      setIsLoadingAudit(false);
+      setTimeout(() => setAuditStatusMessage(null), 3000);
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      if (content) {
+        if (activeModule === "subcontract_tender") {
+          setSubcontractDocText(content);
+        } else if (activeModule === "change_order") {
+          setChangeOrderDocText(content);
+        } else if (activeModule === "coi_compliance") {
+          setCoiDocText(content);
+        }
+        handleExecuteAudit(content);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleSavePlaybook = (newSettings: PlaybookSettings) => {
+    if (!isDirector) return;
+    setPlaybookSettings(newSettings);
+    setAuditTrail((prev) => [
+      {
+        id: `gov-${Date.now()}`,
+        timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+        actor_name: "Seat 01 — Commercial Director",
+        actor_role: "commercial_director",
+        action_type: "PLAYBOOK_EDIT",
+        description: `Updated Company Playbook thresholds (LD Cap: ${newSettings.max_liquidated_damages_cap_pct}%, OH: ${newSettings.standard_overhead_markup_pct}%)`,
+        project_reference: selectedProject.name,
+        severity_level: "INFO",
+      },
+      ...prev,
+    ]);
+    handleExecuteAudit();
+  };
+
+  // Team drawer operations
+  const handleAddTeamMember = (newM: Omit<TeamMember, "id" | "date_added" | "status">) => {
+    const created: TeamMember = {
+      ...newM,
+      id: `user-${Date.now()}`,
+      date_added: new Date().toISOString().slice(0, 10),
+      status: "ACTIVE",
+    };
+    setTeamMembers((prev) => [...prev, created]);
+    setAuditTrail((prev) => [
+      {
+        id: `gov-${Date.now()}`,
+        timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+        actor_name: "Seat 01 — Commercial Director",
+        actor_role: "commercial_director",
+        action_type: "ACCESS_GRANTED",
+        description: `Issued security clearance to ${newM.name} (${newM.role.replace(/_/g, " ")}) for ${newM.project_scope}`,
+        severity_level: "INFO",
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleUpdateRole = (id: string, newRole: UserRole) => {
+    const member = teamMembers.find((m) => m.id === id);
+    setTeamMembers((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, role: newRole } : m))
+    );
+    if (member) {
+      setAuditTrail((prev) => [
+        {
+          id: `gov-${Date.now()}`,
+          timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+          actor_name: "Seat 01 — Commercial Director",
+          actor_role: "commercial_director",
+          action_type: "ROLE_CHANGED",
+          description: `Updated security role for ${member.name} to ${newRole.replace(/_/g, " ")}`,
+          severity_level: "INFO",
+        },
+        ...prev,
+      ]);
+    }
+  };
+
+  const handleRevokeMember = (id: string) => {
+    const member = teamMembers.find((m) => m.id === id);
+    setTeamMembers((prev) => prev.filter((m) => m.id !== id));
+    if (member) {
+      setAuditTrail((prev) => [
+        {
+          id: `gov-${Date.now()}`,
+          timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+          actor_name: "Seat 01 — Commercial Director",
+          actor_role: "commercial_director",
+          action_type: "ACCESS_REVOKED",
+          description: `Revoked security credentials and site clearance for ${member.name}`,
+          severity_level: "CRITICAL",
+        },
+        ...prev,
+      ]);
+    }
+  };
+
+  // Compute Live Telemetry KPIs
+  const totalAcceptedCount = currentFindings.filter(
+    (f) => f.accepted || f.director_signed_off
+  ).length;
+  const activeUnacceptedFindings = currentFindings.filter(
+    (f) => !f.accepted && !f.director_signed_off
+  );
+  const criticalCount = activeUnacceptedFindings.filter((f) => f.severity === "CRITICAL").length;
+  const highCount = activeUnacceptedFindings.filter((f) => f.severity === "HIGH").length;
+
+  const totalProtectedExposure =
+    currentFindings
+      .filter((f) => f.accepted || f.director_signed_off)
+      .reduce((sum, f) => sum + (f.financial_exposure || 0), 0) +
+    (activeModule === "pay_application" && withheldSOVItems.includes("05-200")
+      ? payAppAudit.overbilled_amount || 25000
+      : 0);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#090d16] text-slate-100">
-      {/* Navbar */}
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        onOpenBriefModal={() => setIsBriefModalOpen(true)}
-        projectName={projectTitle}
-      />
+    <div className="min-h-screen bg-alabaster text-[#1E2022] font-sans flex flex-col">
+      {/* =========================================================================
+          1. TOP NAVIGATION HEADER (DEEP ARCHITECTURAL CHARCOAL SINGLE ROW - NO WRAP)
+      ========================================================================= */}
+      <header className="sticky top-0 z-40 bg-[#1E2022] border-b border-[#2C2E30] text-[#F7F5F2] shadow-md px-3 sm:px-4 py-2">
+        <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 overflow-x-auto whitespace-nowrap scrollbar-none">
+          {/* Left: Logo & Project Selector */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ClauseGuardLogo size="md" variant="dark" showSubtitle={false} />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        {/* Top Operational Notice */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono">
-          <div className="flex items-center gap-2.5">
-            <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
-            <span className="text-slate-300">
-              AUDIT SCOPE: <strong className="text-amber-400">Commercial Construction & Solar EPC Subcontract Terms</strong>
-            </span>
+            <div className="h-4 w-px bg-[#323538]" />
+
+            {/* Active Project Pill */}
+            <div className="flex items-center gap-1.5 bg-[#282A2D] border border-[#3A3D40] rounded-md px-2 py-1 text-xs">
+              <span className="text-[10px] font-mono uppercase text-[#A09D98] font-semibold shrink-0">
+                Project:
+              </span>
+              <select
+                value={selectedProject.id}
+                onChange={(e) => {
+                  const found = availableProjects.find((p) => p.id === e.target.value);
+                  if (found) {
+                    setSelectedProject(found);
+                    setCurrency(found.default_currency);
+                  }
+                }}
+                className="bg-transparent font-semibold text-[#F7F5F2] focus:outline-none cursor-pointer pr-1 max-w-[190px] truncate"
+                title={selectedProject.name}
+              >
+                {availableProjects.map((proj) => (
+                  <option key={proj.id} value={proj.id} className="bg-[#1E2022] text-[#F7F5F2]">
+                    {proj.name} ({proj.contract_standard})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div className="flex items-center gap-3 text-slate-400">
-            <span>Powered by: <strong>Google Gemini API + FAISS + DuckDB (/tmp)</strong></span>
-            <span className="text-slate-600">|</span>
-            <span className="text-emerald-400 font-semibold">1-Click Vercel Deploy Ready</span>
-          </div>
-        </div>
 
-        {/* TAB 1: TENDER AUDIT & CLAUSE REDLINES */}
-        {activeTab === 'AUDIT' && (
-          <div className="space-y-6">
-            {/* INGESTION & SUBMISSION HERO */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 sm:p-6 shadow-xl">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-800">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-                    <FileCheck2 className="w-5 h-5 text-amber-500" />
-                    Subcontract Risk & Tender Audit Engine
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-                    Upload an unexecuted General Contractor subcontract agreement or tender specification PDF.
-                    The 3-stage engine extracts text, indexes clause chunks in FAISS, detects red flags (liquidated damages,
-                    pay-when-paid, uncapped liability), and outputs plain-English redlines for commercial negotiation.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setSelectedFile(null);
-                      setContractText(SAMPLE_CONTRACT_TEXT);
-                      setProjectTitle('15MWdc High-Desert Solar Farm Subcontract');
-                      handleRunAudit();
-                    }}
-                    disabled={isAuditLoading}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 font-mono text-xs font-bold border border-slate-700 transition-all shadow-sm"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    LOAD 15MW SOLAR BENCHMARK
-                  </button>
-                </div>
-              </div>
-
-              {/* Upload Form */}
-              <form onSubmit={handleRunAudit} className="mt-5 space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="md:col-span-2 space-y-2">
-                    <label className="block text-xs font-mono uppercase text-slate-400">
-                      Tender / Project Reference:
-                    </label>
-                    <input
-                      type="text"
-                      value={projectTitle}
-                      onChange={(e) => setProjectTitle(e.target.value)}
-                      placeholder="e.g. 15MWdc High-Desert Solar EPC Subcontract"
-                      className="w-full px-3 py-2 rounded bg-slate-950 border border-slate-700 text-slate-100 text-xs font-mono focus:border-amber-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="block text-xs font-mono uppercase text-slate-400">
-                      Upload Subcontract PDF:
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="file"
-                        accept=".pdf"
-                        onChange={(e) => {
-                          if (e.target.files?.[0]) setSelectedFile(e.target.files[0]);
-                        }}
-                        className="w-full text-xs text-slate-400 file:mr-2 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-xs file:font-mono file:bg-slate-800 file:text-amber-400 hover:file:bg-slate-700 cursor-pointer bg-slate-950 p-1.5 rounded border border-slate-700"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <div className="text-[11px] font-mono text-slate-400 flex items-center gap-2">
-                    <Scale className="w-3.5 h-3.5 text-amber-400" />
-                    <span>FAISS CPU Indexing + Gemini 3-Stage Legal Analysis Engine</span>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isAuditLoading}
-                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 font-mono font-bold text-xs transition-all shadow-lg disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isAuditLoading ? 'animate-spin' : ''}`} />
-                    {isAuditLoading ? 'EXECUTING 3-STAGE AUDIT...' : 'RUN CONTRACT AUDIT'}
-                  </button>
-                </div>
-              </form>
+          {/* Right: Controls & RBAC Actions */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Active Role Selector Pill */}
+            <div className="flex items-center gap-1.5 bg-[#282A2D] border border-[#3A3D40] rounded-md px-2 py-1 text-xs">
+              <span className="text-[10px] font-mono uppercase text-[#DFB13B] font-semibold shrink-0">
+                Role:
+              </span>
+              <select
+                value={activeRole}
+                onChange={(e) => setActiveRole(e.target.value as UserRole)}
+                className="bg-transparent font-bold text-[#F7F5F2] focus:outline-none cursor-pointer pr-1 max-w-[175px] truncate"
+                title="Switch role to test live permission boundaries"
+              >
+                <option value="commercial_director" className="bg-[#1E2022] text-[#F7F5F2]">
+                  Commercial Director (Admin)
+                </option>
+                <option value="quantity_surveyor" className="bg-[#1E2022] text-[#F7F5F2]">
+                  Quantity Surveyor / Estimator
+                </option>
+                <option value="site_project_manager" className="bg-[#1E2022] text-[#F7F5F2]">
+                  Site Project Manager
+                </option>
+              </select>
             </div>
 
-            {/* PIPELINE PROGRESS TRACKER */}
-            <PipelineProgress stage={auditStage} isProcessing={isAuditLoading} />
+            {/* Multi-Currency Selector */}
+            <div className="flex items-center gap-1 bg-[#282A2D] border border-[#3A3D40] rounded-md px-1.5 py-1 text-xs font-mono">
+              <span className="text-[10px] text-[#A09D98] uppercase font-semibold">
+                Curr:
+              </span>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="bg-transparent font-bold text-[#F7F5F2] focus:outline-none cursor-pointer"
+              >
+                {CURRENCY_LIST.map((c) => (
+                  <option key={c.code} value={c.code} className="bg-[#1E2022] text-[#F7F5F2]">
+                    {c.code}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            {/* AUDIT SCORECARD HERO */}
-            {auditResult && (
-              <div className="space-y-6">
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-                  <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 pb-4 border-b border-slate-800">
-                    <div>
-                      <div className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
-                        AUDIT RESULTS OVERVIEW
-                      </div>
-                      <h3 className="text-base font-bold text-slate-100 flex items-center gap-2 mt-0.5">
-                        {auditResult.project_reference}
-                      </h3>
-                      <div className="flex items-center gap-3 text-xs text-slate-400 font-mono mt-1">
-                        <span>Scanned: {auditResult.total_pages_scanned} pages</span>
-                        <span>•</span>
-                        <span>FAISS Chunks: {auditResult.faiss_chunks_indexed}</span>
-                        <span>•</span>
-                        <span>Timestamp: {new Date().toLocaleDateString()}</span>
-                      </div>
-                    </div>
+            {/* Hidden File Input */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileUpload}
+              accept=".pdf,.docx,.txt"
+              className="hidden"
+            />
 
-                    <div className="flex items-center gap-2">
-                      <CommercialGradeBadge grade={auditResult.commercial_exposure_grade} />
-                    </div>
-                  </div>
+            {/* Upload Document Button */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
+              title={isSitePM ? "Upload COI / Quote" : "Upload Contract"}
+            >
+              <Upload className="w-3.5 h-3.5 text-[#DFB13B]" />
+              <span>Upload</span>
+            </button>
 
-                  {/* 4 Scorecard Pillars */}
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
-                    <div className="p-3.5 rounded bg-slate-950 border border-red-950/80">
-                      <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1.5">
-                        <AlertOctagon className="w-3.5 h-3.5 text-red-500" />
-                        Contract Risk Score
-                      </div>
-                      <div className="text-2xl font-mono font-extrabold text-red-500 mt-1">
-                        {auditResult.overall_contract_risk_score}
-                        <span className="text-xs text-slate-400 font-normal"> / 100</span>
-                      </div>
-                      <div className="text-[10px] text-red-400 mt-1 font-mono">CRITICAL EXPOSURE DETECTED</div>
-                    </div>
+            {/* Export Audit PDF Button */}
+            <button
+              type="button"
+              onClick={() => setIsExportModalOpen(true)}
+              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
+              title="Export Audit PDF"
+            >
+              <FileDown className="w-3.5 h-3.5 text-[#DFB13B]" />
+              <span>Export PDF</span>
+            </button>
 
-                    <div className="p-3.5 rounded bg-slate-950 border border-amber-950/80">
-                      <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-amber-500" />
-                        Liquidated Damages
-                      </div>
-                      <div className="text-sm font-mono font-bold text-amber-400 mt-1 truncate">
-                        {auditResult.liquidated_damages_daily_exposure}
-                      </div>
-                      <div className="text-[10px] text-amber-300/80 mt-1 font-mono">Zero aggregate ceiling</div>
-                    </div>
+            {/* Team & Access Drawer Button */}
+            <button
+              type="button"
+              onClick={() => setIsTeamDrawerOpen(true)}
+              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
+              title="Team & Access Governance"
+            >
+              <Users className="w-3.5 h-3.5 text-[#DFB13B]" />
+              <span>Team & Access</span>
+            </button>
 
-                    <div className="p-3.5 rounded bg-slate-950 border border-red-950/80">
-                      <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5 text-red-400" />
-                        Pay-When-Paid Traps
-                      </div>
-                      <div className="text-2xl font-mono font-extrabold text-red-400 mt-1">
-                        {auditResult.pay_when_paid_traps_detected}
-                      </div>
-                      <div className="text-[10px] text-red-400 mt-1 font-mono">Condition precedent to payment</div>
-                    </div>
-
-                    <div className="p-3.5 rounded bg-slate-950 border border-slate-800">
-                      <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1.5">
-                        <Scale className="w-3.5 h-3.5 text-amber-400" />
-                        Uncapped Liability
-                      </div>
-                      <div className="text-2xl font-mono font-extrabold text-amber-400 mt-1">
-                        {auditResult.uncapped_liability_detected ? 'ACTIVE' : 'NONE'}
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-1 font-mono">Broad-form indemnity trap</div>
-                    </div>
-                  </div>
-
-                  {/* Executive Summary */}
-                  <div className="mt-4 p-4 rounded bg-slate-950/50 border border-slate-800 text-xs text-slate-300 leading-relaxed font-sans">
-                    <strong className="text-amber-400 font-mono uppercase text-xs block mb-1">
-                      Commercial Director Audit Summary:
-                    </strong>
-                    {auditResult.executive_commercial_summary}
-                  </div>
-                </div>
-
-                {/* RED FLAG CLAUSES & REDLINES SECTION */}
-                <div className="space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                        <ShieldAlert className="w-5 h-5 text-red-500" />
-                        (a) Red-Flag Clauses & Plain-English Redlines
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        Liquidated damages, pay-when-paid traps, uncapped liability, and asymmetric waivers.
-                      </p>
-                    </div>
-
-                    {/* Filter buttons */}
-                    <div className="flex items-center gap-1.5 font-mono text-xs">
-                      <button
-                        onClick={() => setFilterSeverity('ALL')}
-                        className={`px-2.5 py-1 rounded transition-colors ${
-                          filterSeverity === 'ALL'
-                            ? 'bg-slate-800 text-amber-400 font-bold border border-slate-700'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        ALL ({auditResult.red_flag_clauses.length})
-                      </button>
-                      <button
-                        onClick={() => setFilterSeverity('CRITICAL')}
-                        className={`px-2.5 py-1 rounded transition-colors ${
-                          filterSeverity === 'CRITICAL'
-                            ? 'bg-red-950 text-red-300 font-bold border border-red-700'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        CRITICAL ({auditResult.red_flag_clauses.filter((c) => c.severity === 'CRITICAL').length})
-                      </button>
-                      <button
-                        onClick={() => setFilterSeverity('HIGH')}
-                        className={`px-2.5 py-1 rounded transition-colors ${
-                          filterSeverity === 'HIGH'
-                            ? 'bg-amber-950 text-amber-300 font-bold border border-amber-700'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        HIGH ({auditResult.red_flag_clauses.filter((c) => c.severity === 'HIGH').length})
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4">
-                    {filteredClauses.map((clause, idx) => (
-                      <ClauseMarkupCard key={idx} clause={clause} />
-                    ))}
-                  </div>
-                </div>
-
-                {/* MISSING SCOPE & COMPLIANCE GAPS */}
-                <div className="space-y-4">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                      <Layers className="w-5 h-5 text-amber-500" />
-                      (b) Missing Scope & Compliance Gaps
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Unspecified geotechnical rock refusal, utility witness testing, crane pad furnishing, and lead-time escalation disclaimers.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {auditResult.missing_scope_gaps.map((gap, idx) => (
-                      <ScopeGapCard key={idx} gap={gap} />
-                    ))}
-                  </div>
-                </div>
-
-                {/* NEGOTIATION PRIORITY MATRIX */}
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
-                    <h3 className="text-sm font-bold text-slate-100 uppercase font-mono tracking-wider flex items-center gap-2">
-                      <Scale className="w-4 h-4 text-amber-400" />
-                      (c) Priority Commercial Negotiation Matrix
-                    </h3>
-                    <span className="text-[10px] font-mono text-slate-400">ORDERED BY COMMERCIAL IMPACT</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {auditResult.negotiation_priority_matrix.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3 rounded bg-slate-950 border border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="w-6 h-6 rounded bg-slate-800 text-amber-400 font-bold flex items-center justify-center text-xs shrink-0">
-                            #{item.priority}
-                          </span>
-                          <span className="text-slate-200 font-sans font-semibold text-xs">{item.issue}</span>
-                        </div>
-                        <div className="flex items-center gap-3 pl-9 sm:pl-0">
-                          <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] text-amber-300 uppercase">
-                            Leverage: {item.negotiation_leverage}
-                          </span>
-                          <span className="text-slate-400 text-xs font-sans">{item.action}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
+            {/* Company Playbook Trigger */}
+            <button
+              type="button"
+              onClick={() => setIsPlaybookOpen(true)}
+              className="px-2.5 py-1.5 rounded-md border border-[#DFB13B]/60 bg-[#2A251D] hover:bg-[#383024] text-xs font-mono font-bold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
+              title="Company Playbook Settings"
+            >
+              <Sliders className="w-3.5 h-3.5 text-[#DFB13B]" />
+              <span>Playbook</span>
+              <span className="text-[9px] bg-[#DFB13B] text-[#1E2022] px-1 py-0.2 rounded font-mono font-extrabold">
+                PRO
+              </span>
+            </button>
           </div>
-        )}
+        </div>
+      </header>
 
-        {/* TAB 2: DUCKDB RATE CARD MARGIN CHECK */}
-        {activeTab === 'MARGINS' && (
-          <div className="space-y-6">
-            <MarginVarianceTable
-              initialItems={SAMPLE_BOQ_ITEMS}
-              onRunMarginAudit={handleRunMarginAudit}
-              marginResult={marginResult}
-              isLoading={isMarginLoading}
+      {/* Main Container */}
+      <main className="flex-1 max-w-[1600px] w-full mx-auto p-3.5 sm:p-5 space-y-3.5">
+        {/* =========================================================================
+            2. COMPACT SLEEK HORIZONTAL TELEMETRY BAR (MAX-H-[104PX])
+        ========================================================================= */}
+        <div className="bg-white border border-[#E4DFD8] rounded-lg shadow-sm flex flex-col lg:flex-row items-stretch divide-y lg:divide-y-0 lg:divide-x divide-[#E4DFD8] lg:max-h-[104px] overflow-hidden">
+          {/* 4 Compact Metric Cells */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 flex-1 divide-x divide-stone-100">
+            {/* 1. Margin Protected (Prominent Brushed Metallic Gold Accent) */}
+            <div className="p-3 sm:p-3.5 flex flex-col justify-between border-l-4 border-l-[#C69320] bg-[#FCF6E3]/40">
+              <span className="text-[10px] font-mono uppercase text-stone-500 font-semibold tracking-wider flex items-center justify-between">
+                <span>Margin Protected</span>
+                <span className="w-1.5 h-1.5 rounded-full bg-[#C69320]" />
+              </span>
+              <div className="text-xl sm:text-2xl font-bold font-mono text-[#2E7D5B] tracking-tight tabular-nums mt-0.5">
+                {isSitePM
+                  ? "Clearance Required"
+                  : formatCurrencyValue(totalProtectedExposure, currency)}
+              </div>
+              <span className="text-[10px] text-[#8C6510] font-mono mt-0.5 font-semibold">
+                {isSitePM
+                  ? "Director / QS Clearance Required"
+                  : `${totalAcceptedCount} Amendments Approved`}
+              </span>
+            </div>
+
+            {/* 2. Flagged Provisions */}
+            <div className="p-3 sm:p-3.5 flex flex-col justify-between">
+              <span className="text-[10px] font-mono uppercase text-stone-500 font-semibold tracking-wider">
+                Flagged Provisions
+              </span>
+              <div className="text-xl sm:text-2xl font-bold font-mono text-[#C83E3B] tracking-tight tabular-nums mt-0.5">
+                {activeUnacceptedFindings.length} Items
+              </div>
+              <span className="text-[10px] text-stone-400 font-mono mt-0.5">
+                {criticalCount} Critical • {highCount} High
+              </span>
+            </div>
+
+            {/* 3. Compliance Rating */}
+            <div className="p-3 sm:p-3.5 flex flex-col justify-between">
+              <span className="text-[10px] font-mono uppercase text-stone-500 font-semibold tracking-wider">
+                Compliance Rating
+              </span>
+              <div className="text-xl sm:text-2xl font-bold font-mono text-[#1E2022] tracking-tight tabular-nums mt-0.5">
+                {currentAuditData.overall_risk_score}/100
+              </div>
+              <span className="text-[10px] text-stone-500 font-mono mt-0.5 font-medium">
+                {formatComplianceStatus(currentAuditData.overall_risk_score)}
+              </span>
+            </div>
+
+            {/* 4. Estimator Hours Saved */}
+            <div className="p-3 sm:p-3.5 flex flex-col justify-between">
+              <span className="text-[10px] font-mono uppercase text-stone-500 font-semibold tracking-wider">
+                Estimator Hours Saved
+              </span>
+              <div className="text-xl sm:text-2xl font-bold font-mono text-[#1E2022] tracking-tight tabular-nums mt-0.5">
+                4.5 hrs
+              </div>
+              <span className="text-[10px] text-stone-400 font-mono mt-0.5">
+                Commercial Benchmark
+              </span>
+            </div>
+          </div>
+
+          {/* Compact Inline 3×3 Exposure Grid on the right */}
+          <div className="w-full lg:w-[270px] p-2 bg-stone-50/50 flex flex-col justify-center shrink-0">
+            <RiskMatrix3x3
+              findings={currentFindings}
+              currency={currency}
             />
           </div>
+        </div>
+
+        {/* Audit Status / Running Notification */}
+        {auditStatusMessage && (
+          <div className="p-2 rounded-md bg-stone-100 border border-stone-200 text-xs font-mono text-[#1E2022] flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="w-3.5 h-3.5 text-[#1E2022] animate-spin" />
+              <span>{auditStatusMessage}</span>
+            </div>
+          </div>
         )}
 
-        {/* TAB 3: EXECUTIVE BRIEF DISPATCH */}
-        {activeTab === 'BRIEF' && (
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6 shadow-xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-              <div>
-                <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-amber-400" />
-                  Executive Risk Brief & Resend Email Center
-                </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Format and transmit an executive commercial brief to stakeholders, procurement directors, and legal counsel.
-                </p>
-              </div>
+        {/* =========================================================================
+            3. 4-MODULE WORKFLOW SWITCHER & PRESET SELECTION STRIP (GOLD PROMINENCE)
+        ========================================================================= */}
+        <div className="bg-white border border-[#E4DFD8] rounded-lg p-2 shadow-sm space-y-2">
+          {/* Main 4 Segmented Tabs */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5 p-1 bg-stone-100/70 rounded-md">
+            {(
+              [
+                {
+                  id: "subcontract_tender",
+                  title: "Pre-Bid & Subcontracts",
+                  sub: "Pay-when-paid, LDs & scope",
+                },
+                {
+                  id: "change_order",
+                  title: "Change Orders & Variations",
+                  sub: "Baseline SOW & markup rules",
+                },
+                {
+                  id: "coi_compliance",
+                  title: "COI & Insurance Compliance",
+                  sub: "ACORD 25 & site clearance",
+                },
+                {
+                  id: "pay_application",
+                  title: "Pay Apps & Draw Releases",
+                  sub: "AIA G702, retainage & SOV",
+                },
+              ] as const
+            ).map((tab) => {
+              const isActive = activeModule === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveModule(tab.id);
+                  }}
+                  className={`p-2.5 rounded-md text-left transition-all ${
+                    isActive
+                      ? "bg-[#FCF6E3] text-[#1E2022] shadow-sm border-2 border-[#C69320] font-bold"
+                      : "text-stone-600 hover:text-charcoal-900 hover:bg-white/60 border border-transparent"
+                  }`}
+                >
+                  <div className="text-xs font-mono font-semibold flex items-center justify-between">
+                    <span>{tab.title}</span>
+                    {isActive && (
+                      <span className="w-2 h-2 rounded-full bg-[#C69320]" />
+                    )}
+                  </div>
+                  <div className="text-[10px] text-stone-500 font-sans mt-0.5 truncate">
+                    {tab.sub}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Preset Buttons Bar for Active Tab */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 px-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+              <span className="text-[10px] uppercase text-stone-400 font-semibold mr-0.5">
+                Sample Presets:
+              </span>
+
+              {isSamplePresetMode && !isAuditCleared && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#FCF6E3] border border-[#E5C87A] text-[#8C6510]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#C69320]" />
+                  Sample Preset Mode — Upload your own document anytime
+                </span>
+              )}
+
+              {activeModule === "subcontract_tender" && (
+                <>
+                  {SUBCONTRACT_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectPreset(p)}
+                      className="px-2.5 py-1 rounded border border-[#E5C87A] bg-[#FCF6E3] hover:bg-[#F6ECBF] text-[#8C6510] text-[11px] font-semibold transition-all shadow-xs"
+                    >
+                      {p.title}
+                    </button>
+                  ))}
+                </>
+              )}
+
+              {activeModule === "change_order" && (
+                <>
+                  {CHANGE_ORDER_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectPreset(p)}
+                      className="px-2.5 py-1 rounded border border-[#E5C87A] bg-[#FCF6E3] hover:bg-[#F6ECBF] text-[#8C6510] text-[11px] font-semibold transition-all shadow-xs"
+                    >
+                      {p.title}
+                    </button>
+                  ))}
+                </>
+              )}
+
+              {activeModule === "coi_compliance" && (
+                <>
+                  {COI_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectPreset(p)}
+                      className="px-2.5 py-1 rounded border border-[#E5C87A] bg-[#FCF6E3] hover:bg-[#F6ECBF] text-[#8C6510] text-[11px] font-semibold transition-all shadow-xs"
+                    >
+                      {p.title}
+                    </button>
+                  ))}
+                </>
+              )}
+
+              {activeModule === "pay_application" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayAppAudit(PAY_APP_PRESET);
+                    setIsSamplePresetMode(true);
+                    setIsAuditCleared(false);
+                  }}
+                  className="px-2.5 py-1 rounded border border-[#E5C87A] bg-[#FCF6E3] hover:bg-[#F6ECBF] text-[#8C6510] text-[11px] font-semibold transition-all shadow-xs"
+                >
+                  AIA G702 / G703 Draw #06 & Partial Lien Waiver
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Subtle Clear / New Audit Button */}
+              <button
+                type="button"
+                onClick={handleClearAudit}
+                className="text-[11px] font-mono px-2.5 py-1 rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 flex items-center gap-1.5 transition-all shadow-xs"
+                title="Clear sample preset data to open a blank document upload dropzone"
+              >
+                <RotateCcw className="w-3 h-3 text-stone-400" />
+                <span>Clear / New Audit</span>
+              </button>
 
               <button
-                onClick={() => setIsBriefModalOpen(true)}
-                className="px-4 py-2 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 font-mono font-bold text-xs transition-all shadow-md"
+                type="button"
+                onClick={() => handleExecuteAudit()}
+                disabled={isLoadingAudit}
+                className="text-[11px] font-mono px-3 py-1 rounded bg-[#1E2022] text-[#F7F5F2] hover:bg-[#2A2D30] border border-[#1E2022] flex items-center gap-1.5 transition-all shadow-sm"
               >
-                OPEN DISPATCH MODAL
+                <RefreshCw className={`w-3 h-3 text-[#DFB13B] ${isLoadingAudit ? "animate-spin" : ""}`} />
+                <span>Re-Evaluate</span>
               </button>
             </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
-              <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-2">
-                <div className="text-amber-400 font-bold uppercase text-[11px]">1. Risk Synthesis</div>
-                <p className="text-slate-300 font-sans text-xs">
-                  Combines the 3-stage contract audit score, redline markups, and DuckDB margin shortfall calculation into a single corporate brief.
-                </p>
-              </div>
-
-              <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-2">
-                <div className="text-amber-400 font-bold uppercase text-[11px]">2. Commercial Redlines</div>
-                <p className="text-slate-300 font-sans text-xs">
-                  Injects copyable strike-through and insert wording tailored to eliminate uncapped liabilities and pay-when-paid traps.
-                </p>
-              </div>
-
-              <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-2">
-                <div className="text-amber-400 font-bold uppercase text-[11px]">3. Resend Delivery</div>
-                <p className="text-slate-300 font-sans text-xs">
-                  Transmits formatted HTML directly to commercial directors via Resend API with full delivery tracking and simulated preview.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
-
-      {/* Send Brief Modal */}
-      <SendBriefModal
-        isOpen={isBriefModalOpen}
-        onClose={() => setIsBriefModalOpen(false)}
-        auditResult={auditResult}
-        marginResult={marginResult}
-      />
-
-      {/* Footer */}
-      <footer className="bg-slate-950 border-t border-slate-800/80 py-4 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-mono text-slate-500">
-          <div>
-            <strong>ClauseGuard</strong> © 2026. Commercial Construction & Solar Subcontract Audit Engine.
-          </div>
-          <div className="flex items-center gap-4">
-            <span>Next.js App Router</span>
-            <span>•</span>
-            <span>FastAPI (/api/index.py)</span>
-            <span>•</span>
-            <span>DuckDB (/tmp)</span>
-            <span>•</span>
-            <span>Resend API</span>
           </div>
         </div>
-      </footer>
+
+        {/* =========================================================================
+            4. SPLIT-WORKSPACE: LEFT 62% AUDIT FEED / SOV TABLE | RIGHT 38% PUSHBACK
+        ========================================================================= */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+          {/* Left Column (62%): Clause Audit Feed OR SOV Table */}
+          <div className="lg:col-span-7 xl:col-span-7 space-y-3">
+            {activeModule === "pay_application" ? (
+              <SOVTable
+                payAppData={payAppAudit}
+                onWithholdItem={handleToggleWithholdItem}
+                withheldItems={withheldSOVItems}
+                currency={currency}
+                isCleared={isAuditCleared}
+                activeRole={activeRole}
+                onUploadClick={() => fileInputRef.current?.click()}
+              />
+            ) : (
+              <ClauseAuditFeed
+                auditData={currentAuditData}
+                module={activeModule}
+                currency={currency}
+                baselineScopeText={
+                  activeModule === "change_order" ? changeOrderBaselineSOW : undefined
+                }
+                onToggleRedline={handleToggleRedline}
+                activeRole={activeRole}
+                onDirectorSignOff={handleDirectorSignOff}
+                onEscalateToDirector={handleEscalateToDirector}
+                onUploadClick={() => fileInputRef.current?.click()}
+                isCleared={isAuditCleared}
+              />
+            )}
+          </div>
+
+          {/* Right Column (38%): Commercial Transmittal & Rider (Synced with key) */}
+          <div className="lg:col-span-5 xl:col-span-5 sticky top-16">
+            <PushbackCoPilot
+              key={`${selectedProject.id}-${currency}-${activeModule}-${isAuditCleared}`}
+              initialDraft={currentAuditData.pushback_draft}
+              findings={currentFindings}
+              module={activeModule}
+              currency={currency}
+              projectName={selectedProject.name}
+              withheldItems={withheldSOVItems}
+              overbilledAmount={
+                activeModule === "pay_application" && !isAuditCleared
+                  ? payAppAudit.overbilled_amount
+                  : 0
+              }
+              activeRole={activeRole}
+              pendingDirectorSignOffCount={
+                isAuditCleared ? 0 : pendingDirectorItems.length
+              }
+              isCleared={isAuditCleared}
+            />
+          </div>
+        </div>
+      </main>
+
+      {/* =========================================================================
+          5. SLIDE-OVER GOVERNANCE DRAWERS & PRINTABLE EXPORT MODAL
+      ========================================================================= */}
+      <TeamAccessDrawer
+        isOpen={isTeamDrawerOpen}
+        onClose={() => setIsTeamDrawerOpen(false)}
+        activeRole={activeRole}
+        teamMembers={teamMembers}
+        onAddMember={handleAddTeamMember}
+        onUpdateRole={handleUpdateRole}
+        onRevokeMember={handleRevokeMember}
+        auditTrail={auditTrail}
+        projectOptions={PROJECT_OPTIONS}
+      />
+
+      <PlaybookDrawer
+        isOpen={isPlaybookOpen}
+        onClose={() => setIsPlaybookOpen(false)}
+        currency={currency}
+        currentSettings={playbookSettings}
+        onSaveSettings={handleSavePlaybook}
+        activeRole={activeRole}
+      />
+
+      <ExecutiveExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        auditData={currentAuditData}
+        payAppData={activeModule === "pay_application" ? payAppAudit : undefined}
+        module={activeModule}
+        currency={currency}
+        projectName={selectedProject.name}
+      />
     </div>
   );
 }

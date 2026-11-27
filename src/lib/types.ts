@@ -1,125 +1,165 @@
 export type RiskSeverity = 'CRITICAL' | 'HIGH' | 'MODERATE' | 'LOW';
 
-export type RiskCategory = 
-  | 'LIQUIDATED_DAMAGES'
-  | 'PAY_WHEN_PAID'
-  | 'UNCAPPED_LIABILITY'
-  | 'INDEMNITY_IMBALANCE'
-  | 'TERMINATION_HAZARDS'
-  | 'SOLAR_INTERCONNECTION'
-  | 'WARRANTY_LATENT_DEFECTS';
+export type UserRole = 
+  | 'commercial_director'
+  | 'quantity_surveyor'
+  | 'site_project_manager';
 
-export interface RedFlagClause {
-  clause_id: string;
-  clause_title: string;
-  risk_category: RiskCategory;
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  project_scope: string;
+  date_added: string;
+  status: 'ACTIVE' | 'PENDING' | 'REVOKED';
+}
+
+export interface GovernanceAuditEntry {
+  id: string;
+  timestamp: string;
+  actor_name: string;
+  actor_role: UserRole;
+  action_type: 
+    | 'ACCESS_GRANTED'
+    | 'ACCESS_REVOKED'
+    | 'ROLE_CHANGED'
+    | 'PLAYBOOK_EDIT'
+    | 'DIRECTOR_SIGN_OFF'
+    | 'TRANSMITTAL_DISPATCHED'
+    | 'VARIATION_ESCALATED';
+  description: string;
+  project_reference?: string;
+  severity_level?: 'INFO' | 'CRITICAL' | 'APPROVAL';
+}
+
+export type WorkflowModule = 
+  | 'subcontract_tender'
+  | 'change_order'
+  | 'coi_compliance'
+  | 'pay_application';
+
+export type CurrencyCode = 'USD' | 'AED' | 'GBP' | 'SAR' | 'PKR' | 'EUR' | 'AUD';
+
+export type ContractStandard = 'FIDIC' | 'JCT' | 'NEC' | 'AIA' | 'Bespoke';
+
+export interface AuditFinding {
+  finding_id: string;
+  category: string;
   severity: RiskSeverity;
-  verbatim_excerpt: string;
-  commercial_risk_analysis: string;
-  estimated_financial_exposure: string;
-  recommended_redline: string;
+  issue_title: string;
+  verbatim_excerpt?: string;
+  commercial_impact: string;
+  commercial_risk_analysis?: string;
+  policy_or_threshold_breached: string;
+  recommended_action: string;
+  suggested_redline?: string;
+  accepted?: boolean;
+  financial_exposure?: number;
+  exposure_rating?: 'LOW' | 'MEDIUM' | 'HIGH';
+  requires_director_sign_off?: boolean;
+  director_signed_off?: boolean;
+  signed_off_by?: string;
+  signed_off_at?: string;
+  escalated_by?: string;
+  escalated_at?: string;
 }
 
-export interface MissingScopeGap {
-  gap_id: string;
-  trade_discipline: string;
-  missing_scope_title: string;
-  severity: RiskSeverity;
-  exposure_rationale: string;
-  contractual_qualification_fix: string;
+export interface PushbackEmail {
+  subject: string;
+  recipient: string;
+  body_text: string;
+  executive_summary: string;
+  closing_statement: string;
 }
 
-export interface NegotiationPriorityItem {
-  priority: number;
-  issue: string;
-  negotiation_leverage: 'CRITICAL' | 'VERY_HIGH' | 'HIGH' | 'MEDIUM' | 'STANDARD';
-  action: string;
-}
-
-export interface ContractAuditResult {
+export interface ConstructionAuditResponse {
+  audit_id: string;
+  doc_type: WorkflowModule;
+  currency: string;
+  contract_standard: string;
   project_reference: string;
   audit_timestamp: string;
-  total_pages_scanned: number;
-  faiss_chunks_indexed: number;
-  overall_contract_risk_score: number;
-  commercial_exposure_grade: string;
-  liquidated_damages_daily_exposure: string;
-  pay_when_paid_traps_detected: number;
-  uncapped_liability_detected: boolean;
-  executive_commercial_summary: string;
-  red_flag_clauses: RedFlagClause[];
-  missing_scope_gaps: MissingScopeGap[];
-  negotiation_priority_matrix: NegotiationPriorityItem[];
+  overall_risk_score: number;
+  risk_grade: string;
+  compliance_status: 'COMPLIANT' | 'CONDITIONAL_APPROVAL_REQUIRED' | 'REJECTED_NON_COMPLIANT';
+  site_clearance_verdict?: 'Cleared for Site' | 'Hold Mobilization';
+  executive_summary: string;
+  workflow_metrics: Record<string, any>;
+  findings: AuditFinding[];
+  pushback_draft?: PushbackEmail;
+  mandatory_action_items: string[];
 }
 
-export interface TenderLineItem {
-  item_code?: string;
-  trade_discipline: string;
-  scope_description: string;
-  unit_of_measure: string;
-  estimated_quantity: number;
-  tender_unit_rate: number;
+export interface SOVLineItem {
+  item_number: string;
+  description: string;
+  scheduled_value: number;
+  previous_billed: number;
+  current_billed: number;
+  materials_stored: number;
+  completed_pct?: number;
+  claimed_completed_pct?: number;
+  total_billed_to_date?: number;
+  balance_to_finish?: number;
+  billed_pct?: number;
+  overbilled_amount?: number;
+  formatted_overbilled_amount?: string;
+  variance_status?: 'COMPLIANT' | 'CRITICAL_OVERBILLING' | 'FRONT_LOADED_BILLING' | 'UNIT_RATE_DISCREPANCY';
+  variance_notes?: string;
 }
 
-export type MarginRiskClassification = 
-  | 'CRITICAL_DEFICIT'
-  | 'MARGIN_COMPRESSION'
-  | 'COMMERCIALLY_VIABLE'
-  | 'PROFIT_SURPLUS';
-
-export interface EvaluatedLineItem extends TenderLineItem {
-  baseline_cost_rate: number;
-  minimum_acceptable_rate: number;
-  variance_percentage: number;
-  total_tender_cost: number;
-  total_baseline_cost: number;
-  margin_exposure_shortfall: number;
-  risk_classification: MarginRiskClassification;
-  procurement_recommendation: string;
-}
-
-export interface MarginCheckResult {
+export interface PayAppAuditResult {
+  audit_id: string;
   project_name: string;
-  total_tender_contract_value: number;
-  total_baseline_cost_requirement: number;
-  net_margin_variance_amount: number;
-  net_margin_variance_percentage: number;
-  overall_tender_margin_health: 'AT_RISK' | 'COMPRESSED' | 'HEALTHY';
-  items_analyzed_count: number;
-  underpriced_items_count: number;
-  evaluated_items: EvaluatedLineItem[];
+  currency: string;
+  contract_standard: string;
+  application_number: number;
+  period_ending: string;
+  contract_sum: number;
+  formatted_contract_sum: string;
+  total_scheduled_value: number;
+  formatted_total_scheduled_value: string;
+  total_previous_billed: number;
+  total_current_billed: number;
+  formatted_total_current_billed: string;
+  total_materials_stored: number;
+  total_billed_to_date: number;
+  formatted_total_billed_to_date: string;
+  percent_complete: number;
+  retention_rate_pct: number;
+  current_retention_withheld: number;
+  formatted_current_retention_withheld: string;
+  total_retention_withheld: number;
+  net_payment_recommended: number;
+  formatted_net_payment_recommended: string;
+  overbilling_detected: boolean;
+  overbilled_amount: number;
+  formatted_overbilled_amount: string;
+  missing_lien_waiver: boolean;
+  compliance_status: 'APPROVED_FOR_PAYMENT' | 'APPROVED_AS_NOTED_WITHHOLDINGS' | 'REJECTED_REBILLING_REQUIRED';
+  duckdb_query_metrics: Record<string, any>;
+  line_item_variances: SOVLineItem[];
+  audit_flags: string[];
   commercial_recommendations: string[];
 }
 
-export interface SendBriefPayload {
-  recipient_email: string;
-  project_name: string;
-  subcontractor_entity: string;
-  contract_risk_score: number;
-  commercial_grade: string;
-  total_margin_exposure: number;
-  critical_red_flags_count: number;
-  high_priority_gaps_count: number;
-  executive_summary: string;
-  red_flags: Array<{
-    clause_id: string;
-    clause_title: string;
-    commercial_risk_analysis: string;
-    recommended_redline: string;
-  }>;
-  margin_warnings: Array<{
-    scope_description: string;
-    margin_exposure_shortfall: number;
-    procurement_recommendation: string;
-  }>;
-  negotiation_action_items: string[];
+export interface PlaybookSettings {
+  currency: string;
+  max_liquidated_damages_cap_pct: number;
+  allow_pay_if_paid: boolean;
+  standard_overhead_markup_pct: number;
+  standard_profit_markup_pct: number;
+  min_general_liability_per_occurrence: number;
+  min_umbrella_liability: number;
+  standard_retention_pct: number;
+  notice_window_days: number;
 }
 
-export interface SendBriefResponse {
-  status: string;
-  message: string;
-  delivery_id?: string;
-  recipient: string;
-  simulated: boolean;
-  html_preview?: string;
+export interface ProjectOption {
+  id: string;
+  name: string;
+  sector: 'High-Rise Commercial' | 'Luxury Interior Fit-Out' | 'Energy & Civil EPC' | 'Corporate Commercial';
+  contract_standard: ContractStandard;
+  default_currency: CurrencyCode;
 }
