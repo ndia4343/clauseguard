@@ -48,7 +48,12 @@ export interface AuditFinding {
   category: string;
   severity: RiskSeverity;
   issue_title: string;
-  verbatim_excerpt?: string;
+  verbatim_excerpt?: string | null;
+  page_number?: number | null;
+  clause_reference?: string | null;
+  char_offset?: number | null;
+  evidence_status?: 'VERIFIED_EXCERPT' | 'POTENTIAL_OMISSION' | 'UNVERIFIED_RISK';
+  is_omission?: boolean;
   commercial_impact: string;
   commercial_risk_analysis?: string;
   policy_or_threshold_breached: string;

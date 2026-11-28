@@ -12,6 +12,27 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+try:
+    from api.evidence_integrity import (
+        PageInfo,
+        build_page_map_from_pages,
+        build_page_map_from_text,
+        get_page_number_for_offset,
+        find_nearest_clause_reference,
+        extract_source_excerpt,
+        verify_and_anchor_evidence,
+    )
+except ImportError:
+    from evidence_integrity import (
+        PageInfo,
+        build_page_map_from_pages,
+        build_page_map_from_text,
+        get_page_number_for_offset,
+        find_nearest_clause_reference,
+        extract_source_excerpt,
+        verify_and_anchor_evidence,
+    )
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("clauseguard")
@@ -409,6 +430,14 @@ class AuditFinding(BaseModel):
     severity: Literal["CRITICAL", "HIGH", "MODERATE", "LOW"] = Field(..., description="Severity rating")
     issue_title: str = Field(..., description="Commercial issue headline")
     verbatim_excerpt: Optional[str] = Field(None, description="Direct quote from submitted document")
+    page_number: Optional[int] = Field(None, description="1-indexed source page number in document")
+    clause_reference: Optional[str] = Field(None, description="Contract clause or article reference, e.g. 'Article 4.1'")
+    char_offset: Optional[int] = Field(None, description="Character offset start in source document")
+    evidence_status: Literal["VERIFIED_EXCERPT", "POTENTIAL_OMISSION", "UNVERIFIED_RISK"] = Field(
+        default="VERIFIED_EXCERPT",
+        description="Verification status: exact verified excerpt, potential omission, or unverified risk"
+    )
+    is_omission: bool = Field(default=False, description="True if finding represents an omitted clause or missing requirement")
     commercial_impact: str = Field(..., description="Concrete financial, operational, or margin exposure in plain commercial director terms")
     commercial_risk_analysis: Optional[str] = Field(None, description="Detailed commercial risk narrative")
     policy_or_threshold_breached: str = Field(..., description="Specific rule or playbook threshold violated")
@@ -735,6 +764,7 @@ def audit_subcontract_tender_engine(
     - Practical pushback email draft from a seasoned Commercial Director
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     findings: List[AuditFinding] = []
     score = 15
     metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
@@ -743,12 +773,18 @@ def audit_subcontract_tender_engine(
     pwp_match = re.search(r'(pay-when-paid|pay when paid|pay-if-paid|pay if paid|condition precedent|receipt of payment from owner|contingent upon payment)', text_lower, re.DOTALL)
     if pwp_match:
         score += 30
+        ev = extract_source_excerpt(text, pwp_match.start(), pwp_match.end(), page_map)
         findings.append(AuditFinding(
             finding_id="TENDER-01",
             category="PAY_WHEN_PAID",
             severity="CRITICAL",
             issue_title="Contingent Pay-If-Paid Trap Shifting Owner Insolvency to Subcontractor",
-            verbatim_excerpt="Receipt of payment by Contractor from Owner shall be an express condition precedent to Contractor's obligation to make any payment to Subcontractor.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Shifts upstream owner credit default directly to our balance sheet. If the project owner or developer freezes disbursements or defaults, we are forced to fund payroll and supply houses with zero prompt-payment recourse.",
             policy_or_threshold_breached=f"Violates commercial playbook policy: allow_pay_if_paid is {playbook.allow_pay_if_paid}. Strict contingent pay-if-paid terms are rejected.",
             recommended_action="Strike condition precedent. Insert standard 30-day payment timing covenant tied strictly to progress certification.",
@@ -770,12 +806,18 @@ def audit_subcontract_tender_engine(
             cap_display = f"{int(cap_pct)}%" if cap_pct.is_integer() else f"{cap_pct}%"
             if cap_pct > playbook.max_liquidated_damages_cap_pct:
                 score += 15
+                ev = extract_source_excerpt(text, cap_match.start(), cap_match.end(), page_map)
                 findings.append(AuditFinding(
                     finding_id="TENDER-02",
                     category="LIQUIDATED_DAMAGES",
                     severity="HIGH",
                     issue_title=f"Liquidated Damages Cap ({cap_display}) Exceeds Company Ceiling ({int(playbook.max_liquidated_damages_cap_pct)}%)",
-                    verbatim_excerpt=f"Liquidated damages shall accrue per calendar day capped at {cap_display} of Subcontract Price.",
+                    verbatim_excerpt=ev["verbatim_excerpt"],
+                    page_number=ev["page_number"],
+                    clause_reference=ev["clause_reference"],
+                    char_offset=ev["char_offset"],
+                    evidence_status=ev["evidence_status"],
+                    is_omission=False,
                     commercial_impact=f"Aggregate delay damages capped at {cap_display} exceed our target job margin of 5%–10%. A multi-week utility or commissioning stall wipes out our entire fee.",
                     policy_or_threshold_breached=f"Cap exceeds company maximum threshold of {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
                     recommended_action="Negotiate cap down to max 5%-10% of Subcontract Price and require day-for-day time extensions for excusable delays.",
@@ -784,12 +826,19 @@ def audit_subcontract_tender_engine(
         else:
             score += 25
             metrics["liquidated_damages_cap_pct"] = "UNCAPPED"
+            ld_raw = re.search(r'(liquidated damages|delay damages|per calendar day|per day penalty|\bld\b|\blds\b)', text_lower, re.DOTALL)
+            ev = extract_source_excerpt(text, ld_raw.start(), ld_raw.end(), page_map) if ld_raw else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION"}
             findings.append(AuditFinding(
                 finding_id="TENDER-02",
                 category="LIQUIDATED_DAMAGES",
                 severity="CRITICAL",
                 issue_title="Uncapped Liquidated Damages for Mechanical & Substantial Completion Delays",
-                verbatim_excerpt="Liquidated damages shall accrue for each calendar day of delay without limitation or financial cap.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Zero financial ceiling on delay penalties. Prolonged site access delays or inter-trade clashing could accumulate back-charges exceeding the total subcontract sum.",
                 policy_or_threshold_breached=f"Playbook requires delay damages capped at maximum {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
                 recommended_action="Refuse execution without an express aggregate monetary cap and clear Extension of Time (EOT) mechanisms.",
@@ -805,12 +854,18 @@ def audit_subcontract_tender_engine(
         metrics["has_48h_cure_notice"] = has_cure_notice
         if not has_cure_notice:
             score += 20
+            ev = extract_source_excerpt(text, contra_match.start(), contra_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="TENDER-03A",
                 category="CONTRA_CHARGES",
                 severity="HIGH",
                 issue_title="Unilateral Back-Charge / Contra-Charge Clause Without 48-Hour Cure Notice",
-                verbatim_excerpt="Contractor reserves the right to back-charge Subcontractor for any cleanup, rework, or corrective tasks without notice.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Allows main contractor to hire third-party laborers at premium rates and arbitrarily deduct contra-charges from our progress payments without giving our site foreman a chance to inspect or rectify.",
                 policy_or_threshold_breached="Standard commercial practice requires mandatory 48-hour written cure notice before any re-work back-charge can be levied.",
                 recommended_action="Insert mandatory 48-hour cure notice provision and require substantiated third-party receipts.",
@@ -823,12 +878,18 @@ def audit_subcontract_tender_engine(
     indem_match = re.search(r'(defend|indemnify|hold harmless).*?(regardless of whether caused in part|sole negligence|contributory negligence|all claims)', text_lower, re.DOTALL)
     if indem_match:
         score += 20
+        ev = extract_source_excerpt(text, indem_match.start(), indem_match.end(), page_map)
         findings.append(AuditFinding(
             finding_id="TENDER-03B",
             category="UNCAPPED_INDEMNITY",
             severity="CRITICAL",
             issue_title="Broad-Form Indemnification Covering Contractor's Contributory Fault",
-            verbatim_excerpt="Subcontractor shall defend, indemnify and hold harmless Contractor regardless of whether caused in part by the negligence or fault of Contractor.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Uninsurable risk transfer forcing our commercial liability policy to defend the general contractor for jobsite accidents caused by their own supervisors or other trades.",
             policy_or_threshold_breached="Commercial doctrine limits subcontractor indemnity strictly to proportionate fault.",
             recommended_action="Redline to proportionate fault (comparative negligence) and insert mutual waiver of consequential damages.",
@@ -845,12 +906,18 @@ def audit_subcontract_tender_engine(
         has_positive_comp = bool(re.search(r'(?:shall|will)\s+pay.*?(?:demobilization|restock|reasonable profit)', text_lower, re.DOTALL))
         if disclaims_cost or not has_positive_comp:
             score += 15
+            ev = extract_source_excerpt(text, tfc_match.start(), tfc_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="TENDER-04",
                 category="TERMINATION_FOR_CONVENIENCE",
                 severity="HIGH",
                 issue_title="Asymmetric Termination for Convenience Without Demobilization Reimbursement",
-                verbatim_excerpt="Contractor may terminate this Agreement for convenience at any time without further liability.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Main contractor can terminate at will after we commit non-cancelable material purchase orders, mobilize heavy plant, and incur setup costs, leaving us uncompensated for overhead.",
                 policy_or_threshold_breached="Fair commercial risk sharing requires reimbursement for executed work, verifiable demobilization, and supplier cancellation fees.",
                 recommended_action="Insert mandatory reimbursement for verifiable demobilization, unamortized material restocking fees, and pro-rata profit on completed work.",
@@ -864,33 +931,63 @@ def audit_subcontract_tender_engine(
 
     # 6. Missing Material Price Escalation & Commodity Index Protection
     has_escalation_mention = bool(re.search(r'(material price escalation|commodity index|copper escalation|steel escalation|price adjustment formula)', text_lower, re.DOTALL))
-    disclaims_escalation = bool(re.search(r'(no\s+(?:material\s+price\s+)?escalation|disclaims.*?(?:escalation|adjustment)|without.*?(?:escalation|price adjustment)|zero\s+escalation|non-escalatable)', text_lower, re.DOTALL))
-    has_escalation = has_escalation_mention and not disclaims_escalation
+    disclaim_match = re.search(r'(no\s+(?:material\s+price\s+)?escalation|disclaims.*?(?:escalation|adjustment)|without.*?(?:escalation|price adjustment)|zero\s+escalation|non-escalatable)', text_lower, re.DOTALL)
+    has_escalation = has_escalation_mention and not bool(disclaim_match)
     metrics["material_escalation_clause_present"] = has_escalation
     if not has_escalation and playbook.require_material_escalation:
         score += 10
-        findings.append(AuditFinding(
-            finding_id="TENDER-05",
-            category="SCOPE_OMISSION",
-            severity="HIGH",
-            issue_title="Omission of Material Price Escalation Clause for Commodities",
-            verbatim_excerpt=None,
-            commercial_impact="A fixed-price lump sum absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
-            policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
-            recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
-            suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
-        ))
+        if disclaim_match:
+            ev = extract_source_excerpt(text, disclaim_match.start(), disclaim_match.end(), page_map)
+            findings.append(AuditFinding(
+                finding_id="TENDER-05",
+                category="SCOPE_OMISSION",
+                severity="HIGH",
+                issue_title="Express Disclaimer of Material Price Escalation for Commodities",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
+                commercial_impact="Contract explicitly disclaims price escalation, forcing a fixed-price lump sum that absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
+                policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
+                recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
+                suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
+            ))
+        else:
+            findings.append(AuditFinding(
+                finding_id="TENDER-05",
+                category="SCOPE_OMISSION",
+                severity="HIGH",
+                issue_title="Omission of Material Price Escalation Clause for Commodities",
+                verbatim_excerpt=None,
+                page_number=None,
+                clause_reference=None,
+                char_offset=None,
+                evidence_status="POTENTIAL_OMISSION",
+                is_omission=True,
+                commercial_impact="No price escalation mechanism is present in the contract. A fixed-price lump sum absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
+                policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
+                recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
+                suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
+            ))
 
     # 7. Vague Scope Boundaries (Debris haul-off, temp power, patching)
-    has_vague_scope = bool(re.search(r'(daily cleanup|debris haul-off|dumpster|temporary power|patching behind other trades|firestopping)', text_lower, re.DOTALL))
-    if has_vague_scope:
+    scope_match = re.search(r'(daily cleanup|debris haul-off|dumpster|temporary power|patching behind other trades|firestopping)', text_lower, re.DOTALL)
+    if scope_match:
         score += 10
+        ev = extract_source_excerpt(text, scope_match.start(), scope_match.end(), page_map)
         findings.append(AuditFinding(
             finding_id="TENDER-06",
             category="SCOPE_BOUNDARY_AMBIGUITY",
             severity="MODERATE",
             issue_title="Vague Scope Boundary on Jobsite Cleanup & Trade Interfaces",
-            verbatim_excerpt="Subcontractor is responsible for cleanup, temporary site provisions, and patching.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Fine print slips general jobsite housekeeping, offsite haul-off dumpsters, and patching behind other trades into our scope. These should remain main contractor general conditions.",
             policy_or_threshold_breached="Trade scope boundary standard: subcontractors clean their own direct debris to central bins; offsite haulage and temp power are builder general conditions.",
             recommended_action="Clarify trade boundary in bid qualifications: direct debris to on-site dumpsters only; excludes off-site cartage and temp generators.",
@@ -967,6 +1064,7 @@ def audit_change_order_engine(
     - Catch wording that waives Extension of Time (EOT) rights
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     sow_lower = (baseline_sow or "").lower()
     findings: List[AuditFinding] = []
     score = 10
@@ -976,10 +1074,13 @@ def audit_change_order_engine(
     oh_match = re.search(r'overhead\s*(?:and|&|\+)?\s*(?:profit)?\s*(?:at|of|markup)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
     markup_match = re.search(r'markup\s*(?:of|at)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
     claimed_markup = None
+    target_markup_match = None
     if oh_match:
         claimed_markup = float(oh_match.group(1))
+        target_markup_match = oh_match
     elif markup_match:
         claimed_markup = float(markup_match.group(1))
+        target_markup_match = markup_match
 
     max_combined_allowed = playbook.standard_overhead_markup_pct + playbook.standard_profit_markup_pct
     metrics["max_allowable_oh_and_p"] = max_combined_allowed
@@ -988,12 +1089,18 @@ def audit_change_order_engine(
         metrics["claimed_oh_and_p_markup_pct"] = claimed_markup
         if claimed_markup > max_combined_allowed:
             score += 35
+            ev = extract_source_excerpt(text, target_markup_match.start(), target_markup_match.end(), page_map) if target_markup_match else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION"}
             findings.append(AuditFinding(
                 finding_id="CO-01",
                 category="OH_AND_P_MARKUP",
                 severity="HIGH",
                 issue_title=f"Excessive OH&P Markup ({claimed_markup}%) Breaches Contract Ceiling ({max_combined_allowed}%)",
-                verbatim_excerpt=f"Claimed markup of {claimed_markup}% on direct labor and materials.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact=f"Variation claims {claimed_markup}% markup, violating the contract allowance of {playbook.standard_overhead_markup_pct}% overhead and {playbook.standard_profit_markup_pct}% profit. Billed administrative add-on inflates the total variation price.",
                 policy_or_threshold_breached=f"Exceeds contract rule: max {playbook.standard_overhead_markup_pct}% OH + {playbook.standard_profit_markup_pct}% Profit ({max_combined_allowed}% total).",
                 recommended_action=f"Trim markup to standard {playbook.standard_overhead_markup_pct}% OH and {playbook.standard_profit_markup_pct}% profit.",
@@ -1014,17 +1121,24 @@ def audit_change_order_engine(
         detected_overlaps = []
         for kw, desc, rationale in overlap_categories:
             if kw in text_lower and kw in sow_lower:
-                detected_overlaps.append((desc, rationale))
+                detected_overlaps.append((kw, desc, rationale))
                 
         if detected_overlaps:
             score += 30
-            for idx, (desc, rationale) in enumerate(detected_overlaps, start=2):
+            for idx, (kw, desc, rationale) in enumerate(detected_overlaps, start=2):
+                kw_m = re.search(re.escape(kw), text_lower)
+                ev = extract_source_excerpt(text, kw_m.start(), kw_m.end(), page_map) if kw_m else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION"}
                 findings.append(AuditFinding(
                     finding_id=f"CO-0{idx}",
                     category="UNAUTHORIZED_SCOPE_CLAIM",
                     severity="CRITICAL",
                     issue_title=f"Potential Scope Overlap: {desc.capitalize()}",
-                    verbatim_excerpt=f"Change order / variation requests compensation for: {desc}.",
+                    verbatim_excerpt=ev["verbatim_excerpt"],
+                    page_number=ev["page_number"],
+                    clause_reference=ev["clause_reference"],
+                    char_offset=ev["char_offset"],
+                    evidence_status=ev["evidence_status"],
+                    is_omission=False,
                     commercial_impact=f"Item appears to already be included under baseline Scope of Work: {rationale}. Main contractor / quantity surveyor will reject this as duplicate billing.",
                     policy_or_threshold_breached="Baseline SOW precedence clause prohibits duplicate pricing for tasks already within base contract scope.",
                     recommended_action="Carve out base scope elements from variation pricing or provide itemized proof of scope delta.",
@@ -1037,15 +1151,21 @@ def audit_change_order_engine(
         metrics["baseline_scope_overlaps_detected"] = "NO_BASELINE_PROVIDED"
 
     # 3. Unpriced Extra Work Slipped Into RFI Answers
-    rfi_slipped = bool(re.search(r'(rfi|technical query|rfi response).*?(at no additional cost|without change in contract sum|within existing scope|contractor shall absorb)', text_lower, re.DOTALL))
+    rfi_slipped = re.search(r'(rfi|technical query|rfi response).*?(at no additional cost|without change in contract sum|within existing scope|contractor shall absorb)', text_lower, re.DOTALL)
     if rfi_slipped:
         score += 25
+        ev = extract_source_excerpt(text, rfi_slipped.start(), rfi_slipped.end(), page_map)
         findings.append(AuditFinding(
             finding_id="CO-RFI-01",
             category="UNPRICED_RFI_EXTRA",
             severity="CRITICAL",
             issue_title="Unpriced Extra Scope Slipped Into RFI Answer",
-            verbatim_excerpt="RFI response directs altered specifications or routing 'at no additional cost to Owner'.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Engineer or architect altered technical design via an RFI response while attempting to disclaim cost and time impact. Performing work without a formal Change Order / Variation Notice waives our claim.",
             policy_or_threshold_breached=f"Contract change procedure requires written Variation Notice prior to executing design alterations directed in RFI answers.",
             recommended_action=f"Issue immediate Early Warning Notice ({contract_standard} procedure) and submit cost/time estimate before field crews execute RFI direction.",
@@ -1056,15 +1176,21 @@ def audit_change_order_engine(
         metrics["unpriced_rfi_scope_detected"] = False
 
     # 4. Extension of Time (EOT) Rights Waiver Trap
-    eot_waiver = bool(re.search(r'(waives any claim for time|no extension of time|full and final settlement of all time and cost|waives all rights to eot|no delay damages)', text_lower, re.DOTALL))
+    eot_waiver = re.search(r'(waives any claim for time|no extension of time|full and final settlement of all time and cost|waives all rights to eot|no delay damages)', text_lower, re.DOTALL)
     if eot_waiver:
         score += 30
+        ev = extract_source_excerpt(text, eot_waiver.start(), eot_waiver.end(), page_map)
         findings.append(AuditFinding(
             finding_id="CO-EOT-01",
             category="EOT_RIGHTS_WAIVER",
             severity="CRITICAL",
             issue_title="Waiver of Extension of Time (EOT) Rights in Variation Language",
-            verbatim_excerpt="Acceptance of this Change Order constitutes full settlement and waiver of all claims for delay or Extension of Time.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Signing releases our right to claim future schedule relief for cumulative delays caused by this change. Leaves us directly exposed to delay liquidated damages if COD pushes out.",
             policy_or_threshold_breached="Commercial contracting standard requires reservation of critical-path schedule impact rights.",
             recommended_action="Strike waiver sentence and insert express reservation of Extension of Time rights.",
@@ -1083,12 +1209,18 @@ def audit_change_order_engine(
         metrics["has_cpm_time_impact_analysis"] = has_cpm_analysis
         if not has_cpm_analysis and requested_days > 5:
             score += 15
+            ev = extract_source_excerpt(text, days_match.start(), days_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="CO-SCHED-01",
                 category="SCHEDULE_EXTENSION_DISPUTE",
                 severity="HIGH",
                 issue_title=f"Substantiation Deficit: {requested_days} Days Requested Without Critical Path Fragnet Analysis",
-                verbatim_excerpt=f"Variation requests {requested_days} calendar days time extension.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Approving schedule relief without verified CPM Fragnet / Time Impact Analysis waives employer liquidated damages defenses and risks rejection by the Project Manager / Quantity Surveyor.",
                 policy_or_threshold_breached="Contract Schedule Specifications require contemporaneous Time Impact Analysis (TIA) showing impact on the non-float critical path.",
                 recommended_action="Attach Primavera P6 / CPM schedule model verifying delay falls squarely on the critical path.",
@@ -1144,6 +1276,7 @@ def audit_coi_compliance_engine(
     - Returns a clear 'Cleared for Site' or 'Hold Mobilization' verdict
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     findings: List[AuditFinding] = []
     score = 10
     metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
@@ -1169,12 +1302,21 @@ def audit_coi_compliance_engine(
         score += 35
         listed_str = format_money(gl_occ_val, currency) if gl_occ_val else "Not provided"
         missing_items.append(f"Public / General Liability occurrence limit deficit (Listed: {listed_str} vs Required: {min_gl_formatted})")
+        if occ_match:
+            ev = extract_source_excerpt(text, occ_match.start(), occ_match.end(), page_map)
+        else:
+            ev = {"verbatim_excerpt": None, "page_number": None, "clause_reference": None, "char_offset": None, "evidence_status": "POTENTIAL_OMISSION", "is_omission": True}
         findings.append(AuditFinding(
             finding_id="COI-GL-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
             issue_title="Public / General Liability Occurrence Limit Below Contract Minimum",
-            verbatim_excerpt=f"Listed Occurrence: {listed_str}",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=ev.get("is_omission", False),
             commercial_impact=f"Policy occurrence limit of {listed_str} falls short of the required {min_gl_formatted}. In the event of a major third-party accident or structural collapse, excess claims drop directly onto the main contractor's insurance.",
             policy_or_threshold_breached=f"Contract specifies minimum {min_gl_formatted} per occurrence.",
             recommended_action=f"Require updated broker endorsement reflecting minimum {min_gl_formatted} primary liability.",
@@ -1195,12 +1337,21 @@ def audit_coi_compliance_engine(
         score += 30
         listed_umb_str = format_money(umb_val, currency) if umb_val else "Not provided"
         missing_items.append(f"Umbrella / Excess Liability limit deficit (Listed: {listed_umb_str} vs Required: {min_umb_formatted})")
+        if umb_match:
+            ev = extract_source_excerpt(text, umb_match.start(), umb_match.end(), page_map)
+        else:
+            ev = {"verbatim_excerpt": None, "page_number": None, "clause_reference": None, "char_offset": None, "evidence_status": "POTENTIAL_OMISSION", "is_omission": True}
         findings.append(AuditFinding(
             finding_id="COI-UMB-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
             issue_title="Umbrella / Excess Liability Coverage Deficit",
-            verbatim_excerpt=f"Listed Umbrella Limit: {listed_umb_str}",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=ev.get("is_omission", False),
             commercial_impact=f"Commercial projects require minimum {min_umb_formatted} excess liability to protect against high-voltage, crane, or deep excavation catastrophes.",
             policy_or_threshold_breached=f"Subcontract insurance schedule mandates minimum {min_umb_formatted} Umbrella coverage.",
             recommended_action=f"Mandate excess policy meeting the {min_umb_formatted} threshold prior to equipment mobilization.",
@@ -1219,6 +1370,11 @@ def audit_coi_compliance_engine(
             severity="CRITICAL",
             issue_title="Missing Additional Insured / Principal's Indemnity Endorsement",
             verbatim_excerpt=None,
+            page_number=None,
+            clause_reference=None,
+            char_offset=None,
+            evidence_status="POTENTIAL_OMISSION",
+            is_omission=True,
             commercial_impact="Main Contractor and Project Owner are not named as Additional Insured on a primary/non-contributory basis. If a site incident occurs, subcontractor's carrier will refuse defense costs.",
             policy_or_threshold_breached="Mandatory contract requirement: Contractor and Owner must be endorsed as Additional Insured (ISO CG 20 10 / CG 20 37 or Principal's Indemnity).",
             recommended_action="Reject insurance clearance until broker attaches executed Additional Insured endorsement.",
@@ -1237,6 +1393,11 @@ def audit_coi_compliance_engine(
             severity="HIGH",
             issue_title="Missing Waiver of Subrogation Endorsement",
             verbatim_excerpt=None,
+            page_number=None,
+            clause_reference=None,
+            char_offset=None,
+            evidence_status="POTENTIAL_OMISSION",
+            is_omission=True,
             commercial_impact="Allows subcontractor's workers' comp carrier to sue the Main Contractor for subrogation after paying injury benefits to trade workers on our site.",
             policy_or_threshold_breached="Subcontract requires full Waiver of Subrogation across all policies.",
             recommended_action="Require endorsement confirming Waiver of Subrogation on General Liability and Workers' Comp.",
@@ -1246,6 +1407,7 @@ def audit_coi_compliance_engine(
     # 5. Policy Expiration Dates
     date_matches = re.findall(r'(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})', text)
     expired_dates = []
+    first_expired_raw = None
     for d_str in date_matches:
         try:
             sep = "/" if "/" in d_str else "-"
@@ -1255,6 +1417,8 @@ def audit_coi_compliance_engine(
                 p_date = date(yr, parts[0], parts[1])
                 if p_date < date.today():
                     expired_dates.append(p_date.isoformat())
+                    if not first_expired_raw:
+                        first_expired_raw = d_str
         except Exception:
             pass
 
@@ -1262,12 +1426,19 @@ def audit_coi_compliance_engine(
     if expired_dates:
         score += 35
         missing_items.append(f"Renewed policy certificate for expired policy date(s): {', '.join(expired_dates[:2])}")
+        date_m = re.search(re.escape(first_expired_raw), text) if first_expired_raw else None
+        ev = extract_source_excerpt(text, date_m.start(), date_m.end(), page_map) if date_m else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION", "is_omission": True}
         findings.append(AuditFinding(
             finding_id="COI-EXP-01",
             category="EXPIRED_POLICY",
             severity="CRITICAL",
             issue_title=f"Expired Policy Dates Detected ({', '.join(expired_dates[:2])})",
-            verbatim_excerpt=f"Policy expiration date: {expired_dates[0]}",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Subcontractor is operating on active site with lapsed insurance coverage. In the event of a loss, zero coverage is in place.",
             policy_or_threshold_breached="Continuous active coverage through project completion is mandatory.",
             recommended_action="Issue immediate stop-work notification or bar gate entry until renewed policy certificate is verified.",
@@ -1313,6 +1484,7 @@ def audit_pay_app_text_engine(
     Workflow 4 (Text mode): Audits pay application text for retention traps, overbilling, and missing lien waivers.
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     findings: List[AuditFinding] = []
     score = 15
     metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
@@ -1327,6 +1499,11 @@ def audit_pay_app_text_engine(
             severity="CRITICAL",
             issue_title="Missing Statutory Conditional Progress Lien Waiver / Statutory Declaration",
             verbatim_excerpt=None,
+            page_number=None,
+            clause_reference=None,
+            char_offset=None,
+            evidence_status="POTENTIAL_OMISSION",
+            is_omission=True,
             commercial_impact="Releasing funds without an executed conditional progress lien waiver leaves the project real estate exposed to mechanic's liens and lower-tier supply house claims.",
             policy_or_threshold_breached="Prompt payment procedure mandates executed statutory waiver prior to fund disbursement.",
             recommended_action="Hold payment voucher until signed conditional progress lien waiver is uploaded.",
@@ -1339,12 +1516,18 @@ def audit_pay_app_text_engine(
         metrics["applied_retention_pct"] = ret_val
         if ret_val < playbook.min_retention_pct or ret_val > playbook.max_retention_pct:
             score += 25
+            ev = extract_source_excerpt(text, ret_match.start(), ret_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="PAY-02",
                 category="RETENTION_VIOLATION",
                 severity="HIGH",
                 issue_title=f"Non-Compliant Retention Withholding Rate ({ret_val}%)",
-                verbatim_excerpt=f"Retention applied: {ret_val}%",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact=f"Applied retention rate of {ret_val}% violates the contract standard of {playbook.min_retention_pct}% to {playbook.max_retention_pct}%.",
                 policy_or_threshold_breached=f"Statutory and contract retention must be within {playbook.min_retention_pct}% to {playbook.max_retention_pct}%.",
                 recommended_action=f"Recalculate payment certificate applying contract standard {playbook.max_retention_pct}% retention.",
@@ -1778,6 +1961,12 @@ async def audit_construction(request: ConstructionAuditRequest):
             import requests
             system_prompt = f"""You are ClauseGuard, an elite commercial construction contracts director and chief estimator.
 Analyze the provided document for the workflow: {request.doc_type} under {standard} contract rules in {currency}.
+
+Evidence Integrity Rules (CRITICAL):
+- Every finding's verbatim_excerpt MUST be an exact verbatim substring present in the uploaded document.
+- Never invent, truncate with ellipsis, or paraphrase a quote.
+- If a required rule is violated due to an omitted or missing provision (e.g. no price escalation clause, missing lien waiver, missing waiver of subrogation), you MUST set is_omission: true, evidence_status: 'POTENTIAL_OMISSION', and verbatim_excerpt: null.
+- suggested_redline must strictly contain proposed replacement/strike-through wording, never represented as original text.
 Voice rule: Write in plain, direct commercial construction language. Avoid AI buzzwords like 'delve', 'comprehensive', 'mitigate', or 'leverage'.
 Return ONLY valid JSON adhering strictly to this schema:
 {{
@@ -1800,6 +1989,10 @@ Return ONLY valid JSON adhering strictly to this schema:
       "severity": "CRITICAL",
       "issue_title": "Issue title",
       "verbatim_excerpt": "Quote from text",
+      "page_number": 1,
+      "clause_reference": "Article 4.1",
+      "is_omission": false,
+      "evidence_status": "VERIFIED_EXCERPT",
       "commercial_impact": "Financial impact in direct trade terms...",
       "policy_or_threshold_breached": "Rule breached...",
       "recommended_action": "Action to take...",
@@ -1829,6 +2022,16 @@ Return ONLY valid JSON adhering strictly to this schema:
                 data = json.loads(raw_json)
                 data["currency"] = currency
                 data["contract_standard"] = standard
+
+                # Validate evidence integrity for every finding returned by Gemini
+                page_map = build_page_map_from_text(text)
+                verified_findings = []
+                for f in data.get("findings", []):
+                    f_dict = f if isinstance(f, dict) else f.dict()
+                    cleaned_f = verify_and_anchor_evidence(f_dict, text, page_map)
+                    verified_findings.append(AuditFinding(**cleaned_f))
+                data["findings"] = verified_findings
+
                 return ConstructionAuditResponse(**data)
         except Exception as e:
             logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", e)
