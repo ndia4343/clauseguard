@@ -30,6 +30,8 @@ ENV/
 *.duckdb
 *.duckdb.wal
 /tmp/
+data/*.db*
+data/secure_vault/
 
 # OS Files
 .DS_Store

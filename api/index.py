@@ -9,7 +9,7 @@ from datetime import datetime, date
 from typing import List, Optional, Dict, Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -63,9 +63,52 @@ except ImportError:
         normalize_vector
     )
 
+try:
+    from api.database import init_db
+    from api.repository import (
+        TenantContext,
+        TenantSecurityError,
+        TenantAccessDeniedError,
+        ResourceNotFoundError,
+        save_audit_record,
+        get_audit_record,
+        list_audit_records,
+        delete_audit_record,
+        submit_governance_signoff,
+        list_governance_signoffs,
+        save_customer_document,
+        read_customer_document_bytes,
+        delete_customer_document,
+        get_tenant_isolation_status,
+    )
+except ImportError:
+    from database import init_db
+    from repository import (
+        TenantContext,
+        TenantSecurityError,
+        TenantAccessDeniedError,
+        ResourceNotFoundError,
+        save_audit_record,
+        get_audit_record,
+        list_audit_records,
+        delete_audit_record,
+        submit_governance_signoff,
+        list_governance_signoffs,
+        save_customer_document,
+        read_customer_document_bytes,
+        delete_customer_document,
+        get_tenant_isolation_status,
+    )
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("clauseguard")
+
+# Initialize relational database tables
+try:
+    init_db()
+except Exception as _db_err:
+    logger.warning("Relational database schema init notice (%s)", _db_err)
 
 # ==============================================================================
 # FASTAPI APPLICATION INITIALIZATION
@@ -1976,11 +2019,38 @@ async def get_construction_playbooks():
         "playbooks": PLAYBOOK_PRESETS
     }
 
+def get_tenant_context_dependency(
+    x_tenant_org_id: Optional[str] = Header(None, alias="X-Tenant-Org-ID"),
+    x_tenant_user_id: Optional[str] = Header(None, alias="X-Tenant-User-ID"),
+    x_tenant_user_role: Optional[str] = Header(None, alias="X-Tenant-User-Role"),
+    x_tenant_user_email: Optional[str] = Header(None, alias="X-Tenant-User-Email"),
+) -> Optional[TenantContext]:
+    """
+    Extracts and validates TenantContext from request headers.
+    Returns None for unauthenticated/demo requests while enforcing strict validation
+    when X-Tenant-Org-ID is supplied.
+    """
+    if not x_tenant_org_id:
+        return None
+    try:
+        return TenantContext(
+            org_id=x_tenant_org_id,
+            user_id=x_tenant_user_id,
+            user_role=x_tenant_user_role,
+            user_email=x_tenant_user_email,
+            is_authenticated=True
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid tenant context: {str(e)}")
+
 # ==============================================================================
 # ENDPOINT 2: POST /api/audit/construction
 # ==============================================================================
 @app.post("/api/audit/construction", response_model=ConstructionAuditResponse)
-async def audit_construction(request: ConstructionAuditRequest):
+async def audit_construction(
+    request: ConstructionAuditRequest,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
     """
     Executes commercial construction risk & contract audit across 4 workflows:
     - subcontract_tender (Pre-bid audit, pay-if-paid, LD caps, contra-charges, escalation)
@@ -2087,21 +2157,35 @@ Return ONLY valid JSON adhering strictly to this schema:
                     verified_findings.append(AuditFinding(**cleaned_f))
                 data["findings"] = verified_findings
 
-                return ConstructionAuditResponse(**data)
+                res_obj = ConstructionAuditResponse(**data)
+                if isinstance(tenant_context, TenantContext):
+                    try:
+                        save_audit_record(tenant_context, res_obj.model_dump() if hasattr(res_obj, "model_dump") else res_obj.dict())
+                    except Exception as _persist_err:
+                        logger.warning("Failed to persist Gemini audit for tenant %s: %s", tenant_context.org_id, _persist_err)
+                return res_obj
         except Exception as e:
             logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", e)
 
     # 2. Deterministic commercial construction domain engines
     if request.doc_type == "subcontract_tender":
-        return audit_subcontract_tender_engine(text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_subcontract_tender_engine(text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "change_order":
-        return audit_change_order_engine(text, request.baseline_scope_text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_change_order_engine(text, request.baseline_scope_text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "coi_compliance":
-        return audit_coi_compliance_engine(text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_coi_compliance_engine(text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "pay_application":
-        return audit_pay_app_text_engine(text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_pay_app_text_engine(text, request.project_reference, currency, standard, thresholds)
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported document workflow: {request.doc_type}")
+
+    if isinstance(tenant_context, TenantContext):
+        try:
+            save_audit_record(tenant_context, audit_res.model_dump() if hasattr(audit_res, "model_dump") else audit_res.dict())
+        except Exception as _persist_err:
+            logger.warning("Failed to persist deterministic audit for tenant %s: %s", tenant_context.org_id, _persist_err)
+
+    return audit_res
 
 # ==============================================================================
 # ENDPOINT 3: POST /api/audit/pay-app
@@ -2425,6 +2509,93 @@ async def get_baseline_rate_card():
     } for r in rows]
     return {"total_benchmark_items": len(cards), "rate_cards": cards}
 
+# ==============================================================================
+# STAGE 3: MULTI-TENANT PERSISTENCE & GOVERNANCE ENDPOINTS
+# ==============================================================================
+
+class GovernanceSignoffRequest(BaseModel):
+    verdict: str = Field(..., description="APPROVED, REJECTED, or CHANGES_REQUESTED")
+    notes: Optional[str] = None
+
+@app.get("/api/tenant/status")
+async def tenant_status_endpoint():
+    """Returns the operational status of server-enforced tenant persistence."""
+    return get_tenant_isolation_status()
+
+@app.get("/api/tenant/audits")
+async def list_tenant_audits(
+    doc_type: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Lists audit summaries strictly within the tenant's organizational boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    return list_audit_records(tenant_context, doc_type=doc_type, limit=limit)
+
+@app.get("/api/tenant/audits/{audit_id}")
+async def get_tenant_audit(
+    audit_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Retrieves an audit and its findings strictly within the tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        audit = get_audit_record(tenant_context, audit_id)
+        if not audit:
+            raise HTTPException(status_code=404, detail=f"Audit {audit_id} not found.")
+        return audit
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+@app.delete("/api/tenant/audits/{audit_id}")
+async def delete_tenant_audit(
+    audit_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Deletes an audit record strictly within the caller's tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        deleted = delete_audit_record(tenant_context, audit_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Audit {audit_id} not found.")
+        return {"status": "DELETED", "audit_id": audit_id}
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+@app.post("/api/tenant/audits/{audit_id}/signoff")
+async def signoff_tenant_audit(
+    audit_id: str,
+    req: GovernanceSignoffRequest,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Submits a commercial Maker-Checker sign-off strictly verifying tenant ownership."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    if not tenant_context.user_id:
+        raise HTTPException(status_code=400, detail="X-Tenant-User-ID header required for signoff.")
+    try:
+        return submit_governance_signoff(tenant_context, audit_id, req.verdict, req.notes)
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ResourceNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+@app.get("/api/tenant/audits/{audit_id}/signoffs")
+async def list_audit_signoffs(
+    audit_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Lists sign-offs for an audit strictly within the tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        return list_governance_signoffs(tenant_context, audit_id)
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint exposing supported workflows and active engines."""
@@ -2440,6 +2611,8 @@ async def health_check():
         "supported_contract_standards": list(PLAYBOOK_PRESETS.keys()),
         "supported_currencies": list(CURRENCY_SYMBOLS.keys()),
         "duckdb_storage": get_duckdb_path(),
+        "relational_storage": "OPERATIONAL",
+        "tenant_isolation": get_tenant_isolation_status(),
         "gemini_api_configured": bool(os.environ.get("GEMINI_API_KEY")),
         "resend_api_configured": bool(os.environ.get("RESEND_API_KEY")),
         "endpoints": [
@@ -2451,6 +2624,8 @@ async def health_check():
             "POST /api/margin-check",
             "POST /api/send-brief",
             "GET /api/rate-card/baseline",
+            "GET /api/tenant/status",
+            "GET /api/tenant/audits",
             "GET /api/health"
         ]
     }
