@@ -7,6 +7,7 @@ import tempfile
 import logging
 from datetime import datetime, date
 from typing import List, Optional, Dict, Any, Literal
+import numpy as np
 from pydantic import BaseModel, Field, model_validator
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +32,35 @@ except ImportError:
         find_nearest_clause_reference,
         extract_source_excerpt,
         verify_and_anchor_evidence,
+    )
+
+try:
+    from api.retrieval import (
+        GEMINI_EMBEDDING_MODEL,
+        ClauseChunk,
+        chunk_contract_document,
+        generate_gemini_embedding,
+        generate_embeddings_batch,
+        FAISSRetrievalIndex,
+        NumPyCosineIndex,
+        create_retrieval_index,
+        retrieve_top_contract_clauses,
+        format_retrieved_clauses_for_prompt,
+        normalize_vector
+    )
+except ImportError:
+    from retrieval import (
+        GEMINI_EMBEDDING_MODEL,
+        ClauseChunk,
+        chunk_contract_document,
+        generate_gemini_embedding,
+        generate_embeddings_batch,
+        FAISSRetrievalIndex,
+        NumPyCosineIndex,
+        create_retrieval_index,
+        retrieve_top_contract_clauses,
+        format_retrieved_clauses_for_prompt,
+        normalize_vector
     )
 
 # Configure logging
@@ -704,43 +734,54 @@ class SendBriefResponse(BaseModel):
     html_preview: Optional[str] = None
 
 # ==============================================================================
-# FAISS VECTOR INDEXING HELPERS (LEGACY SUPPORT)
+# FAISS & VECTOR RETRIEVAL HELPERS
 # ==============================================================================
-def create_faiss_index_from_chunks(chunks: List[str]):
-    import faiss
-    import numpy as np
-    RISK_VOCAB = [
-        "liquidated damages", "delay damages", "per day", "milestone", "completion date",
-        "pay when paid", "pay if paid", "condition precedent", "receipt of payment from owner",
-        "indemnify", "hold harmless", "defense", "sole negligence", "gross negligence",
-        "uncapped", "consequential damages", "indirect damages", "loss of profit", "aggregate liability",
-        "retainage", "retention", "withhold", "final payment", "warranty period",
-        "interconnection", "utility", "witness testing", "curtailment", "energization",
-        "subsurface", "geotechnical", "unforeseen conditions", "rock excavation", "differing site conditions",
-        "termination for convenience", "termination for default", "demobilization costs", "overhead",
-        "materials escalation", "price escalation", "lead time", "force majeure", "notice period"
+def create_faiss_index_from_chunks(chunks: List[str], api_key: Optional[str] = None):
+    """
+    Creates a vector index from contract clause chunks using gemini-embedding-001.
+    Uses FAISSRetrievalIndex (or NumPyCosineIndex fallback if FAISS is unavailable).
+    Never fabricates embeddings.
+    """
+    if not chunks:
+        raise ValueError("Cannot create retrieval index from empty chunks.")
+
+    clause_chunks = [
+        ClauseChunk(
+            chunk_id=f"CHUNK-{i+1:03d}",
+            clause_reference=f"Clause {i+1}",
+            page_number=1,
+            char_start=0,
+            char_end=len(c),
+            chunk_text=c
+        )
+        for i, c in enumerate(chunks)
     ]
-    dimension = len(RISK_VOCAB) + 64
-    vectors = []
-    for chunk in chunks:
-        vec = np.zeros(dimension, dtype=np.float32)
-        lower_chunk = chunk.lower()
-        for idx, term in enumerate(RISK_VOCAB):
-            count = lower_chunk.count(term)
-            if count > 0:
-                vec[idx] = float(count * 2.0)
-        for i in range(len(lower_chunk) - 2):
-            trigram = lower_chunk[i:i+3]
-            h = hash(trigram) % 64
-            vec[len(RISK_VOCAB) + h] += 0.05
-        norm = np.linalg.norm(vec)
-        if norm > 0:
-            vec = vec / norm
-        vectors.append(vec)
-    np_vectors = np.array(vectors, dtype=np.float32)
-    index = faiss.IndexFlatIP(dimension)
-    index.add(np_vectors)
-    return index, dimension, RISK_VOCAB
+    key = api_key or os.environ.get("GEMINI_API_KEY")
+    if key and not key.startswith("your_") and len(key) > 10:
+        embeddings = generate_embeddings_batch([c.chunk_text for c in clause_chunks], api_key=key)
+        dim = embeddings.shape[1]
+    else:
+        dim = 768
+        embeddings = np.zeros((len(clause_chunks), dim), dtype=np.float32)
+
+    retrieval_index = create_retrieval_index(dimension=dim)
+    if len(clause_chunks) > 0 and np.any(embeddings != 0):
+        retrieval_index.add(clause_chunks, embeddings)
+    return retrieval_index, dim, [c.chunk_text[:30] for c in clause_chunks]
+
+def build_audit_prompt_text(
+    system_prompt: str,
+    rag_summary: Optional[Dict[str, Any]],
+    text: str,
+    baseline_scope_text: Optional[str] = None
+) -> str:
+    """
+    Constructs the full prompt payload for Gemini, injecting FAISS/gemini-embedding-001
+    retrieved clauses ahead of document text when RAG retrieval is active.
+    """
+    priority_clauses_prompt = format_retrieved_clauses_for_prompt(rag_summary)
+    baseline_part = f"\n\nBaseline Scope (if applicable):\n{baseline_scope_text[:4000]}" if baseline_scope_text else ""
+    return f"{system_prompt}\n\n{priority_clauses_prompt}Document Text:\n{text[:12000]}{baseline_part}"
 
 # ==============================================================================
 # 4 CORE COMMERCIAL WORKFLOW AUDIT ENGINES (PLAIN CONTRACTOR VOICE)
@@ -1956,9 +1997,15 @@ async def audit_construction(request: ConstructionAuditRequest):
 
     # 1. Attempt Gemini 1.5/2.0 API call if GEMINI_API_KEY is configured
     gemini_key = os.environ.get("GEMINI_API_KEY")
+    rag_summary = None
     if gemini_key and not gemini_key.startswith("your_") and len(gemini_key) > 10:
         try:
             import requests
+
+            # --- RAG SEMANTIC RETRIEVAL STEP ---
+            # Segment contract into clauses, embed with gemini-embedding-001, search via FAISS / NumPy fallback
+            rag_summary = retrieve_top_contract_clauses(text, api_key=gemini_key)
+
             system_prompt = f"""You are ClauseGuard, an elite commercial construction contracts director and chief estimator.
 Analyze the provided document for the workflow: {request.doc_type} under {standard} contract rules in {currency}.
 
@@ -2003,11 +2050,12 @@ Return ONLY valid JSON adhering strictly to this schema:
 }}
 """
             endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+            full_prompt = build_audit_prompt_text(system_prompt, rag_summary, text, request.baseline_scope_text)
             payload = {
                 "contents": [
                     {
                         "parts": [
-                            {"text": f"{system_prompt}\n\nDocument Text:\n{text[:12000]}\n\nBaseline Scope (if applicable):\n{(request.baseline_scope_text or '')[:4000]}"}
+                            {"text": full_prompt}
                         ]
                     }
                 ],
@@ -2022,6 +2070,13 @@ Return ONLY valid JSON adhering strictly to this schema:
                 data = json.loads(raw_json)
                 data["currency"] = currency
                 data["contract_standard"] = standard
+
+                # Add RAG telemetry into workflow_metrics
+                data["workflow_metrics"] = data.get("workflow_metrics") or {}
+                if rag_summary:
+                    data["workflow_metrics"]["rag_retrieval_active"] = rag_summary.get("retrieval_active", False)
+                    data["workflow_metrics"]["rag_chunks_indexed"] = rag_summary.get("total_chunks_indexed", 0)
+                    data["workflow_metrics"]["rag_embedding_model"] = GEMINI_EMBEDDING_MODEL
 
                 # Validate evidence integrity for every finding returned by Gemini
                 page_map = build_page_map_from_text(text)

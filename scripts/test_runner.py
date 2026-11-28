@@ -18,7 +18,7 @@ import asyncio
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-async def test():
+async def run_manual_checks():
     log("4. Running health_check...")
     h = await idx.health_check()
     log(f"5. Health check result: {h}")
@@ -72,4 +72,4 @@ async def test():
 
     log("ALL TESTS FINISHED SUCCESSFULLY!")
 
-asyncio.run(test())
+asyncio.run(run_manual_checks())
