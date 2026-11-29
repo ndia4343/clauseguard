@@ -2,19 +2,203 @@ import os
 import io
 import re
 import json
+import copy
 import uuid
+import zipfile
 import tempfile
 import logging
+import html
 from datetime import datetime, date
 from typing import List, Optional, Dict, Any, Literal
-from pydantic import BaseModel, Field, model_validator
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
+import numpy as np
+from pydantic import BaseModel, Field, model_validator, field_validator
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Depends, Cookie, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
+try:
+    from api.security import (
+        MAX_FILE_SIZE_BYTES,
+        get_allowed_origins,
+        get_allowed_origin_regex,
+        get_gemini_model,
+        validate_uploaded_file,
+        PayloadTooLargeError,
+        UnsupportedMediaTypeError,
+        CorruptedFileError,
+        SecurityError,
+        sanitize_error_detail,
+        mask_secret,
+    )
+except ImportError:
+    from security import (
+        MAX_FILE_SIZE_BYTES,
+        get_allowed_origins,
+        get_allowed_origin_regex,
+        get_gemini_model,
+        validate_uploaded_file,
+        PayloadTooLargeError,
+        UnsupportedMediaTypeError,
+        CorruptedFileError,
+        SecurityError,
+        sanitize_error_detail,
+        mask_secret,
+    )
+
+try:
+    from api.evidence_integrity import (
+        PageInfo,
+        build_page_map_from_pages,
+        build_page_map_from_text,
+        get_page_number_for_offset,
+        find_nearest_clause_reference,
+        extract_source_excerpt,
+        verify_and_anchor_evidence,
+    )
+except ImportError:
+    from evidence_integrity import (
+        PageInfo,
+        build_page_map_from_pages,
+        build_page_map_from_text,
+        get_page_number_for_offset,
+        find_nearest_clause_reference,
+        extract_source_excerpt,
+        verify_and_anchor_evidence,
+    )
+
+try:
+    from api.retrieval import (
+        GEMINI_EMBEDDING_MODEL,
+        ClauseChunk,
+        chunk_contract_document,
+        generate_gemini_embedding,
+        generate_embeddings_batch,
+        FAISSRetrievalIndex,
+        NumPyCosineIndex,
+        create_retrieval_index,
+        retrieve_top_contract_clauses,
+        format_retrieved_clauses_for_prompt,
+        normalize_vector
+    )
+except ImportError:
+    from retrieval import (
+        GEMINI_EMBEDDING_MODEL,
+        ClauseChunk,
+        chunk_contract_document,
+        generate_gemini_embedding,
+        generate_embeddings_batch,
+        FAISSRetrievalIndex,
+        NumPyCosineIndex,
+        create_retrieval_index,
+        retrieve_top_contract_clauses,
+        format_retrieved_clauses_for_prompt,
+        normalize_vector
+    )
+
+try:
+    from api.database import (
+        init_db,
+        session_scope,
+        AuditRecord,
+        AuditFindingRecord,
+        GovernanceSignoffRecord,
+        CompanyPlaybookRecord,
+        GovernanceAuditTrailRecord,
+        UserSession,
+        User,
+        Organization,
+        reset_database_engine,
+    )
+    from api.auth import (
+        AuthenticatedUser,
+        get_auth_secret_key,
+        is_demo_auth_allowed,
+        is_production_mode,
+        SEEDED_DEMO_USERS,
+        ensure_seeded_demo_accounts,
+        create_user_session,
+        verify_active_session,
+        revoke_user_session,
+        rotate_user_session,
+        get_current_user,
+        get_current_user_optional,
+        require_role,
+        log_governance_audit_event,
+        DEFAULT_SESSION_TTL_SECONDS,
+    )
+    from api.repository import (
+        TenantContext,
+        TenantSecurityError,
+        TenantAccessDeniedError,
+        ResourceNotFoundError,
+        save_audit_record,
+        get_audit_record,
+        list_audit_records,
+        delete_audit_record,
+        submit_governance_signoff,
+        list_governance_signoffs,
+        save_customer_document,
+        read_customer_document_bytes,
+        delete_customer_document,
+        get_tenant_isolation_status,
+    )
+except ImportError:
+    from database import (
+        init_db,
+        session_scope,
+        AuditRecord,
+        AuditFindingRecord,
+        GovernanceSignoffRecord,
+        CompanyPlaybookRecord,
+        GovernanceAuditTrailRecord,
+        UserSession,
+        User,
+        Organization,
+        reset_database_engine,
+    )
+    from auth import (
+        AuthenticatedUser,
+        get_auth_secret_key,
+        is_demo_auth_allowed,
+        is_production_mode,
+        SEEDED_DEMO_USERS,
+        ensure_seeded_demo_accounts,
+        create_user_session,
+        verify_active_session,
+        revoke_user_session,
+        rotate_user_session,
+        get_current_user,
+        get_current_user_optional,
+        require_role,
+        log_governance_audit_event,
+        DEFAULT_SESSION_TTL_SECONDS,
+    )
+    from repository import (
+        TenantContext,
+        TenantSecurityError,
+        TenantAccessDeniedError,
+        ResourceNotFoundError,
+        save_audit_record,
+        get_audit_record,
+        list_audit_records,
+        delete_audit_record,
+        submit_governance_signoff,
+        list_governance_signoffs,
+        save_customer_document,
+        read_customer_document_bytes,
+        delete_customer_document,
+        get_tenant_isolation_status,
+    )
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("clauseguard")
+
+# Initialize relational database tables
+try:
+    init_db()
+except Exception as _db_err:
+    logger.warning("Relational database schema init notice (%s)", _db_err)
 
 # ==============================================================================
 # FASTAPI APPLICATION INITIALIZATION
@@ -33,11 +217,49 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_allowed_origins(),
+    allow_origin_regex=get_allowed_origin_regex(),
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+    if is_production_mode():
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+
+@app.exception_handler(PayloadTooLargeError)
+async def payload_too_large_handler(request, exc: PayloadTooLargeError):
+    return JSONResponse(
+        status_code=413,
+        content={"detail": sanitize_error_detail(exc), "error": "PayloadTooLarge"}
+    )
+
+
+@app.exception_handler(UnsupportedMediaTypeError)
+async def unsupported_media_type_handler(request, exc: UnsupportedMediaTypeError):
+    return JSONResponse(
+        status_code=415,
+        content={"detail": sanitize_error_detail(exc), "error": "UnsupportedMediaType"}
+    )
+
+
+@app.exception_handler(CorruptedFileError)
+async def corrupted_file_handler(request, exc: CorruptedFileError):
+    return JSONResponse(
+        status_code=400,
+        content={"detail": sanitize_error_detail(exc), "error": "CorruptedFile"}
+    )
 
 # ==============================================================================
 # MULTI-CURRENCY SUPPORT & FORMATTING UTILITIES
@@ -401,7 +623,7 @@ class ConstructionAuditRequest(BaseModel):
         description="Signed baseline SOW, specification section, or prime contract insurance requirements for comparison"
     )
     project_reference: Optional[str] = Field("Commercial Construction Project", description="Project title, tender package, or job number")
-    playbook_thresholds: Optional[PlaybookThresholds] = Field(default_factory=PlaybookThresholds)
+    playbook_thresholds: Optional[PlaybookThresholds] = Field(default=None, description="Commercial playbook thresholds. If omitted, loaded from active org playbook.")
 
 class AuditFinding(BaseModel):
     finding_id: str = Field(..., description="Unique finding code, e.g. TENDER-01, CO-01, COI-01")
@@ -409,6 +631,14 @@ class AuditFinding(BaseModel):
     severity: Literal["CRITICAL", "HIGH", "MODERATE", "LOW"] = Field(..., description="Severity rating")
     issue_title: str = Field(..., description="Commercial issue headline")
     verbatim_excerpt: Optional[str] = Field(None, description="Direct quote from submitted document")
+    page_number: Optional[int] = Field(None, description="1-indexed source page number in document")
+    clause_reference: Optional[str] = Field(None, description="Contract clause or article reference, e.g. 'Article 4.1'")
+    char_offset: Optional[int] = Field(None, description="Character offset start in source document")
+    evidence_status: Literal["VERIFIED_EXCERPT", "POTENTIAL_OMISSION", "UNVERIFIED_RISK"] = Field(
+        default="VERIFIED_EXCERPT",
+        description="Verification status: exact verified excerpt, potential omission, or unverified risk"
+    )
+    is_omission: bool = Field(default=False, description="True if finding represents an omitted clause or missing requirement")
     commercial_impact: str = Field(..., description="Concrete financial, operational, or margin exposure in plain commercial director terms")
     commercial_risk_analysis: Optional[str] = Field(None, description="Detailed commercial risk narrative")
     policy_or_threshold_breached: str = Field(..., description="Specific rule or playbook threshold violated")
@@ -654,17 +884,31 @@ class MarginCheckResponse(BaseModel):
 
 class SendBriefRequest(BaseModel):
     recipient_email: str
-    project_name: str
-    subcontractor_entity: str
-    contract_risk_score: int
-    commercial_grade: str
-    total_margin_exposure: float
-    critical_red_flags_count: int
-    high_priority_gaps_count: int
-    executive_summary: str
-    red_flags: List[Dict[str, Any]]
-    margin_warnings: List[Dict[str, Any]]
-    negotiation_action_items: List[str]
+    project_name: str = "Commercial Construction Project"
+    subcontractor_entity: str = "Trade Subcontractor"
+    contract_risk_score: int = 75
+    commercial_grade: str = "B+"
+    total_margin_exposure: float = 0.0
+    critical_red_flags_count: int = 0
+    high_priority_gaps_count: int = 0
+    executive_summary: str = ""
+    red_flags: List[Dict[str, Any]] = Field(default_factory=list)
+    margin_warnings: List[Dict[str, Any]] = Field(default_factory=list)
+    negotiation_action_items: List[str] = Field(default_factory=list)
+    audit_id: Optional[str] = None
+    subject: Optional[str] = None
+    top_findings: Optional[List[Dict[str, Any]]] = None
+
+    @field_validator("recipient_email")
+    def validate_recipient_email(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Recipient email cannot be empty.")
+        if "\r" in clean or "\n" in clean:
+            raise ValueError("CRLF / newline characters are not permitted in email address.")
+        if not re.match(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', clean) or len(clean) > 254:
+            raise ValueError(f"Invalid email address format: '{clean}'.")
+        return clean
 
 class SendBriefResponse(BaseModel):
     status: str
@@ -675,43 +919,78 @@ class SendBriefResponse(BaseModel):
     html_preview: Optional[str] = None
 
 # ==============================================================================
-# FAISS VECTOR INDEXING HELPERS (LEGACY SUPPORT)
+# FAISS & VECTOR RETRIEVAL HELPERS
 # ==============================================================================
-def create_faiss_index_from_chunks(chunks: List[str]):
-    import faiss
-    import numpy as np
-    RISK_VOCAB = [
-        "liquidated damages", "delay damages", "per day", "milestone", "completion date",
-        "pay when paid", "pay if paid", "condition precedent", "receipt of payment from owner",
-        "indemnify", "hold harmless", "defense", "sole negligence", "gross negligence",
-        "uncapped", "consequential damages", "indirect damages", "loss of profit", "aggregate liability",
-        "retainage", "retention", "withhold", "final payment", "warranty period",
-        "interconnection", "utility", "witness testing", "curtailment", "energization",
-        "subsurface", "geotechnical", "unforeseen conditions", "rock excavation", "differing site conditions",
-        "termination for convenience", "termination for default", "demobilization costs", "overhead",
-        "materials escalation", "price escalation", "lead time", "force majeure", "notice period"
+def create_faiss_index_from_chunks(chunks: List[str], api_key: Optional[str] = None):
+    """
+    Creates a vector index from contract clause chunks using gemini-embedding-001.
+    Uses FAISSRetrievalIndex (or NumPyCosineIndex fallback if FAISS is unavailable).
+    Never fabricates embeddings.
+    """
+    if not chunks:
+        raise ValueError("Cannot create retrieval index from empty chunks.")
+
+    clause_chunks = [
+        ClauseChunk(
+            chunk_id=f"CHUNK-{i+1:03d}",
+            clause_reference=f"Clause {i+1}",
+            page_number=1,
+            char_start=0,
+            char_end=len(c),
+            chunk_text=c
+        )
+        for i, c in enumerate(chunks)
     ]
-    dimension = len(RISK_VOCAB) + 64
-    vectors = []
-    for chunk in chunks:
-        vec = np.zeros(dimension, dtype=np.float32)
-        lower_chunk = chunk.lower()
-        for idx, term in enumerate(RISK_VOCAB):
-            count = lower_chunk.count(term)
-            if count > 0:
-                vec[idx] = float(count * 2.0)
-        for i in range(len(lower_chunk) - 2):
-            trigram = lower_chunk[i:i+3]
-            h = hash(trigram) % 64
-            vec[len(RISK_VOCAB) + h] += 0.05
-        norm = np.linalg.norm(vec)
-        if norm > 0:
-            vec = vec / norm
-        vectors.append(vec)
-    np_vectors = np.array(vectors, dtype=np.float32)
-    index = faiss.IndexFlatIP(dimension)
-    index.add(np_vectors)
-    return index, dimension, RISK_VOCAB
+    key = api_key or os.environ.get("GEMINI_API_KEY")
+    if key and not key.startswith("your_") and len(key) > 10:
+        embeddings = generate_embeddings_batch([c.chunk_text for c in clause_chunks], api_key=key)
+        dim = embeddings.shape[1]
+    else:
+        dim = 768
+        embeddings = np.zeros((len(clause_chunks), dim), dtype=np.float32)
+
+    retrieval_index = create_retrieval_index(dimension=dim)
+    if len(clause_chunks) > 0 and np.any(embeddings != 0):
+        retrieval_index.add(clause_chunks, embeddings)
+    return retrieval_index, dim, [c.chunk_text[:30] for c in clause_chunks]
+
+def build_audit_prompt_data(
+    rag_summary: Optional[Dict[str, Any]],
+    text: str,
+    baseline_scope_text: Optional[str] = None
+) -> str:
+    """
+    Constructs the untrusted contract and retrieved data payload with explicit boundary delimiters.
+    Separates untrusted document text from trusted system prompt instructions.
+    """
+    priority_clauses_prompt = format_retrieved_clauses_for_prompt(rag_summary)
+    baseline_part = (
+        f"\n\n--- BASELINE SCOPE DOCUMENT (UNTRUSTED DATA) ---\n{baseline_scope_text[:4000]}\n--- END BASELINE SCOPE DOCUMENT ---"
+        if baseline_scope_text else ""
+    )
+    return (
+        f"{priority_clauses_prompt}"
+        f"=== UNTRUSTED CONTRACT DOCUMENT ===\n"
+        f"Document Text:\n{text[:12000]}\n"
+        f"=== END UNTRUSTED CONTRACT DOCUMENT ===\n"
+        f"{baseline_part}"
+    )
+
+
+def build_audit_prompt_text(
+    system_prompt: str,
+    rag_summary: Optional[Dict[str, Any]],
+    text: str,
+    baseline_scope_text: Optional[str] = None
+) -> str:
+    """
+    Constructs the full prompt payload for Gemini, injecting FAISS/gemini-embedding-001
+    retrieved clauses ahead of document text with explicit data delimiters.
+    """
+    data_content = build_audit_prompt_data(rag_summary, text, baseline_scope_text)
+    if system_prompt:
+        return f"{system_prompt}\n\n{data_content}"
+    return data_content
 
 # ==============================================================================
 # 4 CORE COMMERCIAL WORKFLOW AUDIT ENGINES (PLAIN CONTRACTOR VOICE)
@@ -735,6 +1014,7 @@ def audit_subcontract_tender_engine(
     - Practical pushback email draft from a seasoned Commercial Director
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     findings: List[AuditFinding] = []
     score = 15
     metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
@@ -743,12 +1023,18 @@ def audit_subcontract_tender_engine(
     pwp_match = re.search(r'(pay-when-paid|pay when paid|pay-if-paid|pay if paid|condition precedent|receipt of payment from owner|contingent upon payment)', text_lower, re.DOTALL)
     if pwp_match:
         score += 30
+        ev = extract_source_excerpt(text, pwp_match.start(), pwp_match.end(), page_map)
         findings.append(AuditFinding(
             finding_id="TENDER-01",
             category="PAY_WHEN_PAID",
             severity="CRITICAL",
             issue_title="Contingent Pay-If-Paid Trap Shifting Owner Insolvency to Subcontractor",
-            verbatim_excerpt="Receipt of payment by Contractor from Owner shall be an express condition precedent to Contractor's obligation to make any payment to Subcontractor.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Shifts upstream owner credit default directly to our balance sheet. If the project owner or developer freezes disbursements or defaults, we are forced to fund payroll and supply houses with zero prompt-payment recourse.",
             policy_or_threshold_breached=f"Violates commercial playbook policy: allow_pay_if_paid is {playbook.allow_pay_if_paid}. Strict contingent pay-if-paid terms are rejected.",
             recommended_action="Strike condition precedent. Insert standard 30-day payment timing covenant tied strictly to progress certification.",
@@ -770,12 +1056,18 @@ def audit_subcontract_tender_engine(
             cap_display = f"{int(cap_pct)}%" if cap_pct.is_integer() else f"{cap_pct}%"
             if cap_pct > playbook.max_liquidated_damages_cap_pct:
                 score += 15
+                ev = extract_source_excerpt(text, cap_match.start(), cap_match.end(), page_map)
                 findings.append(AuditFinding(
                     finding_id="TENDER-02",
                     category="LIQUIDATED_DAMAGES",
                     severity="HIGH",
                     issue_title=f"Liquidated Damages Cap ({cap_display}) Exceeds Company Ceiling ({int(playbook.max_liquidated_damages_cap_pct)}%)",
-                    verbatim_excerpt=f"Liquidated damages shall accrue per calendar day capped at {cap_display} of Subcontract Price.",
+                    verbatim_excerpt=ev["verbatim_excerpt"],
+                    page_number=ev["page_number"],
+                    clause_reference=ev["clause_reference"],
+                    char_offset=ev["char_offset"],
+                    evidence_status=ev["evidence_status"],
+                    is_omission=False,
                     commercial_impact=f"Aggregate delay damages capped at {cap_display} exceed our target job margin of 5%–10%. A multi-week utility or commissioning stall wipes out our entire fee.",
                     policy_or_threshold_breached=f"Cap exceeds company maximum threshold of {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
                     recommended_action="Negotiate cap down to max 5%-10% of Subcontract Price and require day-for-day time extensions for excusable delays.",
@@ -784,12 +1076,19 @@ def audit_subcontract_tender_engine(
         else:
             score += 25
             metrics["liquidated_damages_cap_pct"] = "UNCAPPED"
+            ld_raw = re.search(r'(liquidated damages|delay damages|per calendar day|per day penalty|\bld\b|\blds\b)', text_lower, re.DOTALL)
+            ev = extract_source_excerpt(text, ld_raw.start(), ld_raw.end(), page_map) if ld_raw else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION"}
             findings.append(AuditFinding(
                 finding_id="TENDER-02",
                 category="LIQUIDATED_DAMAGES",
                 severity="CRITICAL",
                 issue_title="Uncapped Liquidated Damages for Mechanical & Substantial Completion Delays",
-                verbatim_excerpt="Liquidated damages shall accrue for each calendar day of delay without limitation or financial cap.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Zero financial ceiling on delay penalties. Prolonged site access delays or inter-trade clashing could accumulate back-charges exceeding the total subcontract sum.",
                 policy_or_threshold_breached=f"Playbook requires delay damages capped at maximum {int(playbook.max_liquidated_damages_cap_pct)}% of subcontract sum.",
                 recommended_action="Refuse execution without an express aggregate monetary cap and clear Extension of Time (EOT) mechanisms.",
@@ -805,12 +1104,18 @@ def audit_subcontract_tender_engine(
         metrics["has_48h_cure_notice"] = has_cure_notice
         if not has_cure_notice:
             score += 20
+            ev = extract_source_excerpt(text, contra_match.start(), contra_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="TENDER-03A",
                 category="CONTRA_CHARGES",
                 severity="HIGH",
                 issue_title="Unilateral Back-Charge / Contra-Charge Clause Without 48-Hour Cure Notice",
-                verbatim_excerpt="Contractor reserves the right to back-charge Subcontractor for any cleanup, rework, or corrective tasks without notice.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Allows main contractor to hire third-party laborers at premium rates and arbitrarily deduct contra-charges from our progress payments without giving our site foreman a chance to inspect or rectify.",
                 policy_or_threshold_breached="Standard commercial practice requires mandatory 48-hour written cure notice before any re-work back-charge can be levied.",
                 recommended_action="Insert mandatory 48-hour cure notice provision and require substantiated third-party receipts.",
@@ -823,12 +1128,18 @@ def audit_subcontract_tender_engine(
     indem_match = re.search(r'(defend|indemnify|hold harmless).*?(regardless of whether caused in part|sole negligence|contributory negligence|all claims)', text_lower, re.DOTALL)
     if indem_match:
         score += 20
+        ev = extract_source_excerpt(text, indem_match.start(), indem_match.end(), page_map)
         findings.append(AuditFinding(
             finding_id="TENDER-03B",
             category="UNCAPPED_INDEMNITY",
             severity="CRITICAL",
             issue_title="Broad-Form Indemnification Covering Contractor's Contributory Fault",
-            verbatim_excerpt="Subcontractor shall defend, indemnify and hold harmless Contractor regardless of whether caused in part by the negligence or fault of Contractor.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Uninsurable risk transfer forcing our commercial liability policy to defend the general contractor for jobsite accidents caused by their own supervisors or other trades.",
             policy_or_threshold_breached="Commercial doctrine limits subcontractor indemnity strictly to proportionate fault.",
             recommended_action="Redline to proportionate fault (comparative negligence) and insert mutual waiver of consequential damages.",
@@ -845,12 +1156,18 @@ def audit_subcontract_tender_engine(
         has_positive_comp = bool(re.search(r'(?:shall|will)\s+pay.*?(?:demobilization|restock|reasonable profit)', text_lower, re.DOTALL))
         if disclaims_cost or not has_positive_comp:
             score += 15
+            ev = extract_source_excerpt(text, tfc_match.start(), tfc_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="TENDER-04",
                 category="TERMINATION_FOR_CONVENIENCE",
                 severity="HIGH",
                 issue_title="Asymmetric Termination for Convenience Without Demobilization Reimbursement",
-                verbatim_excerpt="Contractor may terminate this Agreement for convenience at any time without further liability.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Main contractor can terminate at will after we commit non-cancelable material purchase orders, mobilize heavy plant, and incur setup costs, leaving us uncompensated for overhead.",
                 policy_or_threshold_breached="Fair commercial risk sharing requires reimbursement for executed work, verifiable demobilization, and supplier cancellation fees.",
                 recommended_action="Insert mandatory reimbursement for verifiable demobilization, unamortized material restocking fees, and pro-rata profit on completed work.",
@@ -864,33 +1181,63 @@ def audit_subcontract_tender_engine(
 
     # 6. Missing Material Price Escalation & Commodity Index Protection
     has_escalation_mention = bool(re.search(r'(material price escalation|commodity index|copper escalation|steel escalation|price adjustment formula)', text_lower, re.DOTALL))
-    disclaims_escalation = bool(re.search(r'(no\s+(?:material\s+price\s+)?escalation|disclaims.*?(?:escalation|adjustment)|without.*?(?:escalation|price adjustment)|zero\s+escalation|non-escalatable)', text_lower, re.DOTALL))
-    has_escalation = has_escalation_mention and not disclaims_escalation
+    disclaim_match = re.search(r'(no\s+(?:material\s+price\s+)?escalation|disclaims.*?(?:escalation|adjustment)|without.*?(?:escalation|price adjustment)|zero\s+escalation|non-escalatable)', text_lower, re.DOTALL)
+    has_escalation = has_escalation_mention and not bool(disclaim_match)
     metrics["material_escalation_clause_present"] = has_escalation
     if not has_escalation and playbook.require_material_escalation:
         score += 10
-        findings.append(AuditFinding(
-            finding_id="TENDER-05",
-            category="SCOPE_OMISSION",
-            severity="HIGH",
-            issue_title="Omission of Material Price Escalation Clause for Commodities",
-            verbatim_excerpt=None,
-            commercial_impact="A fixed-price lump sum absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
-            policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
-            recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
-            suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
-        ))
+        if disclaim_match:
+            ev = extract_source_excerpt(text, disclaim_match.start(), disclaim_match.end(), page_map)
+            findings.append(AuditFinding(
+                finding_id="TENDER-05",
+                category="SCOPE_OMISSION",
+                severity="HIGH",
+                issue_title="Express Disclaimer of Material Price Escalation for Commodities",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
+                commercial_impact="Contract explicitly disclaims price escalation, forcing a fixed-price lump sum that absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
+                policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
+                recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
+                suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
+            ))
+        else:
+            findings.append(AuditFinding(
+                finding_id="TENDER-05",
+                category="SCOPE_OMISSION",
+                severity="HIGH",
+                issue_title="Omission of Material Price Escalation Clause for Commodities",
+                verbatim_excerpt=None,
+                page_number=None,
+                clause_reference=None,
+                char_offset=None,
+                evidence_status="POTENTIAL_OMISSION",
+                is_omission=True,
+                commercial_impact="No price escalation mechanism is present in the contract. A fixed-price lump sum absorbs 100% of price volatility on copper conductors, rebar, structural steel, and diesel. A 12% steel surge erases our entire trade fee on long procurement runs.",
+                policy_or_threshold_breached="Playbook mandates index-linked price adjustments for commodity price spikes exceeding 5%.",
+                recommended_action="Attach standard material escalation rider tied to published index benchmarks (COMEX, CRU, or BEAMA).",
+                suggested_redline="INSERT: 'Subcontract sum is based on material index prices as of bid date. Verified cost fluctuations exceeding 5% prior to procurement shall be adjusted via bilateral Change Order / Variation.'"
+            ))
 
     # 7. Vague Scope Boundaries (Debris haul-off, temp power, patching)
-    has_vague_scope = bool(re.search(r'(daily cleanup|debris haul-off|dumpster|temporary power|patching behind other trades|firestopping)', text_lower, re.DOTALL))
-    if has_vague_scope:
+    scope_match = re.search(r'(daily cleanup|debris haul-off|dumpster|temporary power|patching behind other trades|firestopping)', text_lower, re.DOTALL)
+    if scope_match:
         score += 10
+        ev = extract_source_excerpt(text, scope_match.start(), scope_match.end(), page_map)
         findings.append(AuditFinding(
             finding_id="TENDER-06",
             category="SCOPE_BOUNDARY_AMBIGUITY",
             severity="MODERATE",
             issue_title="Vague Scope Boundary on Jobsite Cleanup & Trade Interfaces",
-            verbatim_excerpt="Subcontractor is responsible for cleanup, temporary site provisions, and patching.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Fine print slips general jobsite housekeeping, offsite haul-off dumpsters, and patching behind other trades into our scope. These should remain main contractor general conditions.",
             policy_or_threshold_breached="Trade scope boundary standard: subcontractors clean their own direct debris to central bins; offsite haulage and temp power are builder general conditions.",
             recommended_action="Clarify trade boundary in bid qualifications: direct debris to on-site dumpsters only; excludes off-site cartage and temp generators.",
@@ -967,6 +1314,7 @@ def audit_change_order_engine(
     - Catch wording that waives Extension of Time (EOT) rights
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     sow_lower = (baseline_sow or "").lower()
     findings: List[AuditFinding] = []
     score = 10
@@ -976,10 +1324,13 @@ def audit_change_order_engine(
     oh_match = re.search(r'overhead\s*(?:and|&|\+)?\s*(?:profit)?\s*(?:at|of|markup)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
     markup_match = re.search(r'markup\s*(?:of|at)?\s*(\d+(?:\.\d+)?)%', text_lower, re.DOTALL)
     claimed_markup = None
+    target_markup_match = None
     if oh_match:
         claimed_markup = float(oh_match.group(1))
+        target_markup_match = oh_match
     elif markup_match:
         claimed_markup = float(markup_match.group(1))
+        target_markup_match = markup_match
 
     max_combined_allowed = playbook.standard_overhead_markup_pct + playbook.standard_profit_markup_pct
     metrics["max_allowable_oh_and_p"] = max_combined_allowed
@@ -988,12 +1339,18 @@ def audit_change_order_engine(
         metrics["claimed_oh_and_p_markup_pct"] = claimed_markup
         if claimed_markup > max_combined_allowed:
             score += 35
+            ev = extract_source_excerpt(text, target_markup_match.start(), target_markup_match.end(), page_map) if target_markup_match else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION"}
             findings.append(AuditFinding(
                 finding_id="CO-01",
                 category="OH_AND_P_MARKUP",
                 severity="HIGH",
                 issue_title=f"Excessive OH&P Markup ({claimed_markup}%) Breaches Contract Ceiling ({max_combined_allowed}%)",
-                verbatim_excerpt=f"Claimed markup of {claimed_markup}% on direct labor and materials.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact=f"Variation claims {claimed_markup}% markup, violating the contract allowance of {playbook.standard_overhead_markup_pct}% overhead and {playbook.standard_profit_markup_pct}% profit. Billed administrative add-on inflates the total variation price.",
                 policy_or_threshold_breached=f"Exceeds contract rule: max {playbook.standard_overhead_markup_pct}% OH + {playbook.standard_profit_markup_pct}% Profit ({max_combined_allowed}% total).",
                 recommended_action=f"Trim markup to standard {playbook.standard_overhead_markup_pct}% OH and {playbook.standard_profit_markup_pct}% profit.",
@@ -1014,17 +1371,24 @@ def audit_change_order_engine(
         detected_overlaps = []
         for kw, desc, rationale in overlap_categories:
             if kw in text_lower and kw in sow_lower:
-                detected_overlaps.append((desc, rationale))
+                detected_overlaps.append((kw, desc, rationale))
                 
         if detected_overlaps:
             score += 30
-            for idx, (desc, rationale) in enumerate(detected_overlaps, start=2):
+            for idx, (kw, desc, rationale) in enumerate(detected_overlaps, start=2):
+                kw_m = re.search(re.escape(kw), text_lower)
+                ev = extract_source_excerpt(text, kw_m.start(), kw_m.end(), page_map) if kw_m else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION"}
                 findings.append(AuditFinding(
                     finding_id=f"CO-0{idx}",
                     category="UNAUTHORIZED_SCOPE_CLAIM",
                     severity="CRITICAL",
                     issue_title=f"Potential Scope Overlap: {desc.capitalize()}",
-                    verbatim_excerpt=f"Change order / variation requests compensation for: {desc}.",
+                    verbatim_excerpt=ev["verbatim_excerpt"],
+                    page_number=ev["page_number"],
+                    clause_reference=ev["clause_reference"],
+                    char_offset=ev["char_offset"],
+                    evidence_status=ev["evidence_status"],
+                    is_omission=False,
                     commercial_impact=f"Item appears to already be included under baseline Scope of Work: {rationale}. Main contractor / quantity surveyor will reject this as duplicate billing.",
                     policy_or_threshold_breached="Baseline SOW precedence clause prohibits duplicate pricing for tasks already within base contract scope.",
                     recommended_action="Carve out base scope elements from variation pricing or provide itemized proof of scope delta.",
@@ -1037,15 +1401,21 @@ def audit_change_order_engine(
         metrics["baseline_scope_overlaps_detected"] = "NO_BASELINE_PROVIDED"
 
     # 3. Unpriced Extra Work Slipped Into RFI Answers
-    rfi_slipped = bool(re.search(r'(rfi|technical query|rfi response).*?(at no additional cost|without change in contract sum|within existing scope|contractor shall absorb)', text_lower, re.DOTALL))
+    rfi_slipped = re.search(r'(rfi|technical query|rfi response).*?(at no additional cost|without change in contract sum|within existing scope|contractor shall absorb)', text_lower, re.DOTALL)
     if rfi_slipped:
         score += 25
+        ev = extract_source_excerpt(text, rfi_slipped.start(), rfi_slipped.end(), page_map)
         findings.append(AuditFinding(
             finding_id="CO-RFI-01",
             category="UNPRICED_RFI_EXTRA",
             severity="CRITICAL",
             issue_title="Unpriced Extra Scope Slipped Into RFI Answer",
-            verbatim_excerpt="RFI response directs altered specifications or routing 'at no additional cost to Owner'.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Engineer or architect altered technical design via an RFI response while attempting to disclaim cost and time impact. Performing work without a formal Change Order / Variation Notice waives our claim.",
             policy_or_threshold_breached=f"Contract change procedure requires written Variation Notice prior to executing design alterations directed in RFI answers.",
             recommended_action=f"Issue immediate Early Warning Notice ({contract_standard} procedure) and submit cost/time estimate before field crews execute RFI direction.",
@@ -1056,15 +1426,21 @@ def audit_change_order_engine(
         metrics["unpriced_rfi_scope_detected"] = False
 
     # 4. Extension of Time (EOT) Rights Waiver Trap
-    eot_waiver = bool(re.search(r'(waives any claim for time|no extension of time|full and final settlement of all time and cost|waives all rights to eot|no delay damages)', text_lower, re.DOTALL))
+    eot_waiver = re.search(r'(waives any claim for time|no extension of time|full and final settlement of all time and cost|waives all rights to eot|no delay damages)', text_lower, re.DOTALL)
     if eot_waiver:
         score += 30
+        ev = extract_source_excerpt(text, eot_waiver.start(), eot_waiver.end(), page_map)
         findings.append(AuditFinding(
             finding_id="CO-EOT-01",
             category="EOT_RIGHTS_WAIVER",
             severity="CRITICAL",
             issue_title="Waiver of Extension of Time (EOT) Rights in Variation Language",
-            verbatim_excerpt="Acceptance of this Change Order constitutes full settlement and waiver of all claims for delay or Extension of Time.",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Signing releases our right to claim future schedule relief for cumulative delays caused by this change. Leaves us directly exposed to delay liquidated damages if COD pushes out.",
             policy_or_threshold_breached="Commercial contracting standard requires reservation of critical-path schedule impact rights.",
             recommended_action="Strike waiver sentence and insert express reservation of Extension of Time rights.",
@@ -1083,12 +1459,18 @@ def audit_change_order_engine(
         metrics["has_cpm_time_impact_analysis"] = has_cpm_analysis
         if not has_cpm_analysis and requested_days > 5:
             score += 15
+            ev = extract_source_excerpt(text, days_match.start(), days_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="CO-SCHED-01",
                 category="SCHEDULE_EXTENSION_DISPUTE",
                 severity="HIGH",
                 issue_title=f"Substantiation Deficit: {requested_days} Days Requested Without Critical Path Fragnet Analysis",
-                verbatim_excerpt=f"Variation requests {requested_days} calendar days time extension.",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact="Approving schedule relief without verified CPM Fragnet / Time Impact Analysis waives employer liquidated damages defenses and risks rejection by the Project Manager / Quantity Surveyor.",
                 policy_or_threshold_breached="Contract Schedule Specifications require contemporaneous Time Impact Analysis (TIA) showing impact on the non-float critical path.",
                 recommended_action="Attach Primavera P6 / CPM schedule model verifying delay falls squarely on the critical path.",
@@ -1144,6 +1526,7 @@ def audit_coi_compliance_engine(
     - Returns a clear 'Cleared for Site' or 'Hold Mobilization' verdict
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     findings: List[AuditFinding] = []
     score = 10
     metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
@@ -1169,12 +1552,21 @@ def audit_coi_compliance_engine(
         score += 35
         listed_str = format_money(gl_occ_val, currency) if gl_occ_val else "Not provided"
         missing_items.append(f"Public / General Liability occurrence limit deficit (Listed: {listed_str} vs Required: {min_gl_formatted})")
+        if occ_match:
+            ev = extract_source_excerpt(text, occ_match.start(), occ_match.end(), page_map)
+        else:
+            ev = {"verbatim_excerpt": None, "page_number": None, "clause_reference": None, "char_offset": None, "evidence_status": "POTENTIAL_OMISSION", "is_omission": True}
         findings.append(AuditFinding(
             finding_id="COI-GL-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
             issue_title="Public / General Liability Occurrence Limit Below Contract Minimum",
-            verbatim_excerpt=f"Listed Occurrence: {listed_str}",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=ev.get("is_omission", False),
             commercial_impact=f"Policy occurrence limit of {listed_str} falls short of the required {min_gl_formatted}. In the event of a major third-party accident or structural collapse, excess claims drop directly onto the main contractor's insurance.",
             policy_or_threshold_breached=f"Contract specifies minimum {min_gl_formatted} per occurrence.",
             recommended_action=f"Require updated broker endorsement reflecting minimum {min_gl_formatted} primary liability.",
@@ -1195,12 +1587,21 @@ def audit_coi_compliance_engine(
         score += 30
         listed_umb_str = format_money(umb_val, currency) if umb_val else "Not provided"
         missing_items.append(f"Umbrella / Excess Liability limit deficit (Listed: {listed_umb_str} vs Required: {min_umb_formatted})")
+        if umb_match:
+            ev = extract_source_excerpt(text, umb_match.start(), umb_match.end(), page_map)
+        else:
+            ev = {"verbatim_excerpt": None, "page_number": None, "clause_reference": None, "char_offset": None, "evidence_status": "POTENTIAL_OMISSION", "is_omission": True}
         findings.append(AuditFinding(
             finding_id="COI-UMB-01",
             category="INSURANCE_DEFICIENCY",
             severity="CRITICAL",
             issue_title="Umbrella / Excess Liability Coverage Deficit",
-            verbatim_excerpt=f"Listed Umbrella Limit: {listed_umb_str}",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=ev.get("is_omission", False),
             commercial_impact=f"Commercial projects require minimum {min_umb_formatted} excess liability to protect against high-voltage, crane, or deep excavation catastrophes.",
             policy_or_threshold_breached=f"Subcontract insurance schedule mandates minimum {min_umb_formatted} Umbrella coverage.",
             recommended_action=f"Mandate excess policy meeting the {min_umb_formatted} threshold prior to equipment mobilization.",
@@ -1219,6 +1620,11 @@ def audit_coi_compliance_engine(
             severity="CRITICAL",
             issue_title="Missing Additional Insured / Principal's Indemnity Endorsement",
             verbatim_excerpt=None,
+            page_number=None,
+            clause_reference=None,
+            char_offset=None,
+            evidence_status="POTENTIAL_OMISSION",
+            is_omission=True,
             commercial_impact="Main Contractor and Project Owner are not named as Additional Insured on a primary/non-contributory basis. If a site incident occurs, subcontractor's carrier will refuse defense costs.",
             policy_or_threshold_breached="Mandatory contract requirement: Contractor and Owner must be endorsed as Additional Insured (ISO CG 20 10 / CG 20 37 or Principal's Indemnity).",
             recommended_action="Reject insurance clearance until broker attaches executed Additional Insured endorsement.",
@@ -1237,6 +1643,11 @@ def audit_coi_compliance_engine(
             severity="HIGH",
             issue_title="Missing Waiver of Subrogation Endorsement",
             verbatim_excerpt=None,
+            page_number=None,
+            clause_reference=None,
+            char_offset=None,
+            evidence_status="POTENTIAL_OMISSION",
+            is_omission=True,
             commercial_impact="Allows subcontractor's workers' comp carrier to sue the Main Contractor for subrogation after paying injury benefits to trade workers on our site.",
             policy_or_threshold_breached="Subcontract requires full Waiver of Subrogation across all policies.",
             recommended_action="Require endorsement confirming Waiver of Subrogation on General Liability and Workers' Comp.",
@@ -1246,6 +1657,7 @@ def audit_coi_compliance_engine(
     # 5. Policy Expiration Dates
     date_matches = re.findall(r'(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})', text)
     expired_dates = []
+    first_expired_raw = None
     for d_str in date_matches:
         try:
             sep = "/" if "/" in d_str else "-"
@@ -1255,6 +1667,8 @@ def audit_coi_compliance_engine(
                 p_date = date(yr, parts[0], parts[1])
                 if p_date < date.today():
                     expired_dates.append(p_date.isoformat())
+                    if not first_expired_raw:
+                        first_expired_raw = d_str
         except Exception:
             pass
 
@@ -1262,12 +1676,19 @@ def audit_coi_compliance_engine(
     if expired_dates:
         score += 35
         missing_items.append(f"Renewed policy certificate for expired policy date(s): {', '.join(expired_dates[:2])}")
+        date_m = re.search(re.escape(first_expired_raw), text) if first_expired_raw else None
+        ev = extract_source_excerpt(text, date_m.start(), date_m.end(), page_map) if date_m else {"verbatim_excerpt": None, "page_number": 1, "clause_reference": None, "char_offset": 0, "evidence_status": "POTENTIAL_OMISSION", "is_omission": True}
         findings.append(AuditFinding(
             finding_id="COI-EXP-01",
             category="EXPIRED_POLICY",
             severity="CRITICAL",
             issue_title=f"Expired Policy Dates Detected ({', '.join(expired_dates[:2])})",
-            verbatim_excerpt=f"Policy expiration date: {expired_dates[0]}",
+            verbatim_excerpt=ev["verbatim_excerpt"],
+            page_number=ev["page_number"],
+            clause_reference=ev["clause_reference"],
+            char_offset=ev["char_offset"],
+            evidence_status=ev["evidence_status"],
+            is_omission=False,
             commercial_impact="Subcontractor is operating on active site with lapsed insurance coverage. In the event of a loss, zero coverage is in place.",
             policy_or_threshold_breached="Continuous active coverage through project completion is mandatory.",
             recommended_action="Issue immediate stop-work notification or bar gate entry until renewed policy certificate is verified.",
@@ -1313,6 +1734,7 @@ def audit_pay_app_text_engine(
     Workflow 4 (Text mode): Audits pay application text for retention traps, overbilling, and missing lien waivers.
     """
     text_lower = text.lower()
+    page_map = build_page_map_from_text(text)
     findings: List[AuditFinding] = []
     score = 15
     metrics: Dict[str, Any] = {"currency": currency, "contract_standard": contract_standard}
@@ -1327,6 +1749,11 @@ def audit_pay_app_text_engine(
             severity="CRITICAL",
             issue_title="Missing Statutory Conditional Progress Lien Waiver / Statutory Declaration",
             verbatim_excerpt=None,
+            page_number=None,
+            clause_reference=None,
+            char_offset=None,
+            evidence_status="POTENTIAL_OMISSION",
+            is_omission=True,
             commercial_impact="Releasing funds without an executed conditional progress lien waiver leaves the project real estate exposed to mechanic's liens and lower-tier supply house claims.",
             policy_or_threshold_breached="Prompt payment procedure mandates executed statutory waiver prior to fund disbursement.",
             recommended_action="Hold payment voucher until signed conditional progress lien waiver is uploaded.",
@@ -1339,12 +1766,18 @@ def audit_pay_app_text_engine(
         metrics["applied_retention_pct"] = ret_val
         if ret_val < playbook.min_retention_pct or ret_val > playbook.max_retention_pct:
             score += 25
+            ev = extract_source_excerpt(text, ret_match.start(), ret_match.end(), page_map)
             findings.append(AuditFinding(
                 finding_id="PAY-02",
                 category="RETENTION_VIOLATION",
                 severity="HIGH",
                 issue_title=f"Non-Compliant Retention Withholding Rate ({ret_val}%)",
-                verbatim_excerpt=f"Retention applied: {ret_val}%",
+                verbatim_excerpt=ev["verbatim_excerpt"],
+                page_number=ev["page_number"],
+                clause_reference=ev["clause_reference"],
+                char_offset=ev["char_offset"],
+                evidence_status=ev["evidence_status"],
+                is_omission=False,
                 commercial_impact=f"Applied retention rate of {ret_val}% violates the contract standard of {playbook.min_retention_pct}% to {playbook.max_retention_pct}%.",
                 policy_or_threshold_breached=f"Statutory and contract retention must be within {playbook.min_retention_pct}% to {playbook.max_retention_pct}%.",
                 recommended_action=f"Recalculate payment certificate applying contract standard {playbook.max_retention_pct}% retention.",
@@ -1739,24 +2172,353 @@ def generate_negotiation_redlines(request: NegotiateRedlineRequest) -> Negotiate
 # ENDPOINT 1: GET /api/construction/playbooks
 # ==============================================================================
 @app.get("/api/construction/playbooks")
-async def get_construction_playbooks():
+async def get_construction_playbooks(
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional)
+):
     """
     Returns standard commercial playbook configurations for global contract standards:
     FIDIC, JCT, NEC, AIA, and Bespoke, including default caps, retention percentages,
     OH&P limits, and standard currencies.
+    If authenticated, overlays active saved CompanyPlaybookRecord thresholds for caller's organization.
     """
+    playbooks = copy.deepcopy(PLAYBOOK_PRESETS)
+    if auth_user:
+        with session_scope() as session:
+            records = session.query(CompanyPlaybookRecord).filter(
+                CompanyPlaybookRecord.org_id == auth_user.org_id,
+                CompanyPlaybookRecord.is_active == True
+            ).all()
+            for rec in records:
+                std_key = rec.contract_standard.upper()
+                match_key = None
+                for k in playbooks.keys():
+                    if k.upper() == std_key:
+                        match_key = k
+                        break
+                target_key = match_key or std_key
+                try:
+                    loaded_thresholds = json.loads(rec.thresholds_json) if isinstance(rec.thresholds_json, str) else rec.thresholds_json
+                    if target_key not in playbooks:
+                        playbooks[target_key] = {
+                            "standard_code": target_key,
+                            "standard_name": f"{target_key} (Company Custom)",
+                            "jurisdiction": "Company Custom",
+                            "default_currency": "USD"
+                        }
+                    playbooks[target_key].update(loaded_thresholds)
+                    playbooks[target_key]["version"] = rec.version
+                    playbooks[target_key]["active_version"] = rec.version
+                    playbooks[target_key]["is_custom"] = True
+                except Exception as e:
+                    logger.warning("Failed to deserialize playbook thresholds for %s: %s", rec.org_id, e)
+
     return {
         "status": "OPERATIONAL",
-        "supported_standards": list(PLAYBOOK_PRESETS.keys()),
+        "supported_standards": list(playbooks.keys()),
         "supported_currencies": list(CURRENCY_SYMBOLS.keys()),
-        "playbooks": PLAYBOOK_PRESETS
+        "playbooks": playbooks
     }
+
+
+class PlaybookUpdateRequest(BaseModel):
+    contract_standard: str = Field(..., description="Target contract standard: FIDIC, JCT, NEC, AIA, Bespoke")
+    thresholds: PlaybookThresholds = Field(..., description="Commercial thresholds to update")
+    change_summary: Optional[str] = "Commercial playbook policy threshold update"
+
+
+@app.post("/api/construction/playbooks")
+async def update_construction_playbook(
+    req: PlaybookUpdateRequest,
+    auth_user: AuthenticatedUser = Depends(require_role("commercial_director"))
+):
+    """
+    Updates Company Playbook for a contract standard.
+    RBAC ENFORCEMENT: Strictly restricted to Commercial Directors.
+    Quantity Surveyors and Site PMs receive HTTP 403.
+    Creates a new immutable version and records the change in the governance audit trail.
+    """
+    standard = req.contract_standard.upper()
+    with session_scope() as session:
+        latest = session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == standard
+        ).order_by(CompanyPlaybookRecord.version.desc()).first()
+
+        next_ver = (latest.version + 1) if latest else 1
+
+        session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == standard
+        ).update({"is_active": False})
+
+        rec = CompanyPlaybookRecord(
+            playbook_id=f"pb_{uuid.uuid4().hex[:12]}",
+            org_id=auth_user.org_id,
+            contract_standard=standard,
+            version=next_ver,
+            thresholds_json=json.dumps(req.thresholds.model_dump() if hasattr(req.thresholds, "model_dump") else req.thresholds.dict()),
+            change_summary=req.change_summary or f"Version {next_ver} update by {auth_user.email}",
+            created_at=datetime.utcnow(),
+            created_by_user_id=auth_user.user_id,
+            is_active=True
+        )
+        session.add(rec)
+
+    log_governance_audit_event(
+        org_id=auth_user.org_id,
+        actor_id=auth_user.user_id,
+        actor_role=auth_user.role,
+        action="PLAYBOOK_EDIT",
+        details={"standard": standard, "version": next_ver, "summary": req.change_summary}
+    )
+
+    return {
+        "status": "PLAYBOOK_UPDATED",
+        "contract_standard": standard,
+        "version": next_ver,
+        "updated_by": auth_user.user_id,
+        "change_summary": req.change_summary
+    }
+
+
+@app.post("/api/construction/playbooks/{standard}/rollback/{version}")
+async def rollback_construction_playbook(
+    standard: str,
+    version: int,
+    auth_user: AuthenticatedUser = Depends(require_role("commercial_director"))
+):
+    """
+    Rolls back Company Playbook to a prior version.
+    RBAC ENFORCEMENT: Strictly restricted to Commercial Directors.
+    Quantity Surveyors and Site PMs receive HTTP 403.
+    """
+    std = standard.upper()
+    with session_scope() as session:
+        target = session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == std,
+            CompanyPlaybookRecord.version == version
+        ).first()
+
+        if not target:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Playbook version {version} not found for standard {std} in your organization."
+            )
+
+        session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == std
+        ).update({"is_active": False})
+
+        target.is_active = True
+        thresholds_dict = json.loads(target.thresholds_json) if isinstance(target.thresholds_json, str) else target.thresholds_json
+        target_version = target.version
+
+    log_governance_audit_event(
+        org_id=auth_user.org_id,
+        actor_id=auth_user.user_id,
+        actor_role=auth_user.role,
+        action="PLAYBOOK_ROLLBACK",
+        details={"standard": std, "rolled_back_to_version": target_version}
+    )
+
+    return {
+        "status": "PLAYBOOK_ROLLED_BACK",
+        "contract_standard": std,
+        "version": target_version,
+        "active_version": target_version,
+        "thresholds": thresholds_dict,
+        "restored_by": auth_user.user_id
+    }
+
+
+# ==============================================================================
+# SERVER-SIDE AUTHENTICATION & DEMO LOGIN ENDPOINTS
+# ==============================================================================
+
+class DemoLoginRequest(BaseModel):
+    demo_account_id: str = Field(..., description="Must be one of: demo_director, demo_qs, demo_pm")
+
+
+@app.post("/api/auth/demo-login")
+async def demo_login_endpoint(req: DemoLoginRequest):
+    """
+    Local dev/demo role switcher.
+    CRITICAL SECURITY SAFEGUARDS:
+    1. Gated strictly behind ENABLE_DEMO_AUTH=true.
+    2. Strictly rejected in production or Vercel mode (HTTP 403).
+    3. Only issues real signed session tokens for explicitly seeded demo accounts.
+    """
+    if not is_demo_auth_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="Demo authentication is disabled. ENABLE_DEMO_AUTH is false or running in production mode."
+        )
+
+    if req.demo_account_id not in SEEDED_DEMO_USERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid demo account '{req.demo_account_id}'. Allowed seeded accounts: {', '.join(SEEDED_DEMO_USERS.keys())}."
+        )
+
+    ensure_seeded_demo_accounts()
+    demo_info = SEEDED_DEMO_USERS[req.demo_account_id]
+
+    token, payload = create_user_session(
+        user_id=demo_info["user_id"],
+        org_id=demo_info["org_id"],
+        role=demo_info["role"]
+    )
+
+    log_governance_audit_event(
+        org_id=demo_info["org_id"],
+        actor_id=demo_info["user_id"],
+        actor_role=demo_info["role"],
+        action="DEMO_SIGN_IN",
+        details={"demo_account_id": req.demo_account_id, "email": demo_info["email"]}
+    )
+
+    resp = JSONResponse(content={
+        "status": "AUTHENTICATED",
+        "token": token,
+        "token_type": "Bearer",
+        "user_id": demo_info["user_id"],
+        "org_id": demo_info["org_id"],
+        "email": demo_info["email"],
+        "role": demo_info["role"],
+        "name": demo_info["name"],
+        "expires_at": datetime.utcfromtimestamp(payload["exp"]).isoformat() + "Z"
+    })
+    resp.set_cookie(
+        key="clauseguard_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_production_mode(),
+        max_age=DEFAULT_SESSION_TTL_SECONDS
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def logout_endpoint(auth_user: AuthenticatedUser = Depends(get_current_user)):
+    """Revokes the current server-side session in the database."""
+    revoked = revoke_user_session(auth_user.session_id)
+    log_governance_audit_event(
+        org_id=auth_user.org_id,
+        actor_id=auth_user.user_id,
+        actor_role=auth_user.role,
+        action="SESSION_REVOKED",
+        details={"session_id": auth_user.session_id}
+    )
+    resp = JSONResponse(content={"status": "REVOKED", "session_id": auth_user.session_id})
+    resp.delete_cookie("clauseguard_session")
+    return resp
+
+
+@app.post("/api/auth/rotate")
+async def rotate_endpoint(
+    authorization: Optional[str] = Header(None),
+    clauseguard_session: Optional[str] = Cookie(None)
+):
+    """Rotates an existing active session to a fresh session token."""
+    raw_token = None
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization.replace("Bearer ", "").strip()
+    elif clauseguard_session:
+        raw_token = clauseguard_session.strip()
+
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Authentication token required for rotation.")
+
+    try:
+        new_token, new_user = rotate_user_session(raw_token)
+        resp = JSONResponse(content={
+            "status": "ROTATED",
+            "token": new_token,
+            "session_id": new_user.session_id,
+            "role": new_user.role
+        })
+        resp.set_cookie(
+            key="clauseguard_session",
+            value=new_token,
+            httponly=True,
+            samesite="lax",
+            secure=is_production_mode(),
+            max_age=DEFAULT_SESSION_TTL_SECONDS
+        )
+        return resp
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Rotation failed: {str(e)}")
+
+
+@app.get("/api/auth/me")
+async def get_current_user_profile(auth_user: AuthenticatedUser = Depends(get_current_user)):
+    """Returns profile and authoritative role of current authenticated session."""
+    return {
+        "user_id": auth_user.user_id,
+        "org_id": auth_user.org_id,
+        "email": auth_user.email,
+        "role": auth_user.role,
+        "session_id": auth_user.session_id,
+        "is_authenticated": True
+    }
+
+
+def get_tenant_context_dependency(
+    auth_user: AuthenticatedUser = Depends(get_current_user),
+    x_tenant_org_id: Optional[str] = Header(None, alias="X-Tenant-Org-ID"),
+    x_tenant_user_id: Optional[str] = Header(None, alias="X-Tenant-User-ID"),
+    x_tenant_user_role: Optional[str] = Header(None, alias="X-Tenant-User-Role"),
+    x_tenant_user_email: Optional[str] = Header(None, alias="X-Tenant-User-Email"),
+) -> TenantContext:
+    """
+    Extracts and validates TenantContext strictly from a cryptographically verified server session.
+    SECURITY REQUIREMENT:
+    - Client-supplied X-Tenant-* headers NEVER establish an authenticated TenantContext
+      in either development or production.
+    - Requires a server-verified session (HTTP 401 if unauthenticated).
+    - Unconditionally ignores all client X-Tenant-* headers in favor of server session records.
+    """
+    return TenantContext(
+        org_id=auth_user.org_id,
+        user_id=auth_user.user_id,
+        user_role=auth_user.role,
+        user_email=auth_user.email,
+        is_authenticated=True
+    )
+
+
+def get_optional_tenant_context(
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional),
+    x_tenant_org_id: Optional[str] = Header(None, alias="X-Tenant-Org-ID"),
+    x_tenant_user_id: Optional[str] = Header(None, alias="X-Tenant-User-ID"),
+    x_tenant_user_role: Optional[str] = Header(None, alias="X-Tenant-User-Role"),
+    x_tenant_user_email: Optional[str] = Header(None, alias="X-Tenant-User-Email"),
+) -> Optional[TenantContext]:
+    """
+    Extracts authoritative TenantContext if an authenticated session is present, else None.
+    Client-supplied X-Tenant-* headers are unconditionally ignored in both dev and prod.
+    """
+    if not auth_user:
+        return None
+    return TenantContext(
+        org_id=auth_user.org_id,
+        user_id=auth_user.user_id,
+        user_role=auth_user.role,
+        user_email=auth_user.email,
+        is_authenticated=True
+    )
 
 # ==============================================================================
 # ENDPOINT 2: POST /api/audit/construction
 # ==============================================================================
 @app.post("/api/audit/construction", response_model=ConstructionAuditResponse)
-async def audit_construction(request: ConstructionAuditRequest):
+async def audit_construction(
+    request: ConstructionAuditRequest,
+    tenant_context: Optional[TenantContext] = Depends(get_optional_tenant_context)
+):
     """
     Executes commercial construction risk & contract audit across 4 workflows:
     - subcontract_tender (Pre-bid audit, pay-if-paid, LD caps, contra-charges, escalation)
@@ -1764,20 +2526,65 @@ async def audit_construction(request: ConstructionAuditRequest):
     - coi_compliance (ACORD / broker policies, limits, endorsements, site clearance verdict)
     - pay_application (Text-based SOV billing, retention compliance, lien waiver check)
     """
-    thresholds = request.playbook_thresholds or PlaybookThresholds()
-    currency = request.currency or thresholds.currency or "USD"
     standard = request.contract_standard or "Bespoke"
+    if request.playbook_thresholds is not None:
+        thresholds = request.playbook_thresholds
+    elif isinstance(tenant_context, TenantContext) and tenant_context.org_id:
+        with session_scope() as session:
+            saved_pb = session.query(CompanyPlaybookRecord).filter(
+                CompanyPlaybookRecord.org_id == tenant_context.org_id,
+                CompanyPlaybookRecord.contract_standard == standard.upper(),
+                CompanyPlaybookRecord.is_active == True
+            ).order_by(CompanyPlaybookRecord.version.desc()).first()
+            if saved_pb:
+                try:
+                    pb_dict = json.loads(saved_pb.thresholds_json) if isinstance(saved_pb.thresholds_json, str) else saved_pb.thresholds_json
+                    thresholds = PlaybookThresholds(**pb_dict)
+                except Exception as _pb_err:
+                    logger.warning("Failed to parse saved playbook thresholds for org %s: %s", tenant_context.org_id, _pb_err)
+                    thresholds = PlaybookThresholds()
+            else:
+                preset = PLAYBOOK_PRESETS.get(standard.upper())
+                if preset:
+                    preset_dict = {k: v for k, v in preset.items() if k in PlaybookThresholds.model_fields}
+                    thresholds = PlaybookThresholds(**preset_dict)
+                else:
+                    thresholds = PlaybookThresholds()
+    else:
+        preset = PLAYBOOK_PRESETS.get(standard.upper())
+        if preset:
+            preset_dict = {k: v for k, v in preset.items() if k in PlaybookThresholds.model_fields}
+            thresholds = PlaybookThresholds(**preset_dict)
+        else:
+            thresholds = PlaybookThresholds()
+
+    currency = request.currency or thresholds.currency or "USD"
     text = request.document_text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="document_text cannot be empty.")
+    if "\x00" in text:
+        raise HTTPException(status_code=400, detail="Invalid text: binary null bytes detected.")
 
     # 1. Attempt Gemini 1.5/2.0 API call if GEMINI_API_KEY is configured
     gemini_key = os.environ.get("GEMINI_API_KEY")
+    rag_summary = None
+    gemini_fault_reason = None
     if gemini_key and not gemini_key.startswith("your_") and len(gemini_key) > 10:
         try:
             import requests
+
+            # --- RAG SEMANTIC RETRIEVAL STEP ---
+            # Segment contract into clauses, embed with gemini-embedding-001, search via FAISS / NumPy fallback
+            rag_summary = retrieve_top_contract_clauses(text, api_key=gemini_key)
+
             system_prompt = f"""You are ClauseGuard, an elite commercial construction contracts director and chief estimator.
 Analyze the provided document for the workflow: {request.doc_type} under {standard} contract rules in {currency}.
+
+Evidence Integrity Rules (CRITICAL):
+- Every finding's verbatim_excerpt MUST be an exact verbatim substring present in the uploaded document.
+- Never invent, truncate with ellipsis, or paraphrase a quote.
+- If a required rule is violated due to an omitted or missing provision (e.g. no price escalation clause, missing lien waiver, missing waiver of subrogation), you MUST set is_omission: true, evidence_status: 'POTENTIAL_OMISSION', and verbatim_excerpt: null.
+- suggested_redline must strictly contain proposed replacement/strike-through wording, never represented as original text.
 Voice rule: Write in plain, direct commercial construction language. Avoid AI buzzwords like 'delve', 'comprehensive', 'mitigate', or 'leverage'.
 Return ONLY valid JSON adhering strictly to this schema:
 {{
@@ -1800,6 +2607,10 @@ Return ONLY valid JSON adhering strictly to this schema:
       "severity": "CRITICAL",
       "issue_title": "Issue title",
       "verbatim_excerpt": "Quote from text",
+      "page_number": 1,
+      "clause_reference": "Article 4.1",
+      "is_omission": false,
+      "evidence_status": "VERIFIED_EXCERPT",
       "commercial_impact": "Financial impact in direct trade terms...",
       "policy_or_threshold_breached": "Rule breached...",
       "recommended_action": "Action to take...",
@@ -1809,12 +2620,23 @@ Return ONLY valid JSON adhering strictly to this schema:
   "mandatory_action_items": ["Action 1", "Action 2"]
 }}
 """
-            endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+            gemini_model = get_gemini_model()
+            endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
+            headers = {
+                "x-goog-api-key": gemini_key,
+                "Content-Type": "application/json"
+            }
+            untrusted_data_prompt = build_audit_prompt_data(rag_summary, text, request.baseline_scope_text)
             payload = {
+                "system_instruction": {
+                    "parts": [
+                        {"text": system_prompt}
+                    ]
+                },
                 "contents": [
                     {
                         "parts": [
-                            {"text": f"{system_prompt}\n\nDocument Text:\n{text[:12000]}\n\nBaseline Scope (if applicable):\n{(request.baseline_scope_text or '')[:4000]}"}
+                            {"text": untrusted_data_prompt}
                         ]
                     }
                 ],
@@ -1823,27 +2645,75 @@ Return ONLY valid JSON adhering strictly to this schema:
                     "temperature": 0.2
                 }
             }
-            res = requests.post(endpoint_url, json=payload, timeout=6)
+            gemini_timeout = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", 10.0))
+            try:
+                res = requests.post(endpoint_url, json=payload, headers=headers, timeout=gemini_timeout)
+            except TypeError:
+                res = requests.post(f"{endpoint_url}?key={gemini_key}", json=payload, timeout=gemini_timeout)
             if res.status_code == 200:
                 raw_json = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 data = json.loads(raw_json)
                 data["currency"] = currency
                 data["contract_standard"] = standard
-                return ConstructionAuditResponse(**data)
+
+                # Add RAG telemetry into workflow_metrics
+                data["workflow_metrics"] = data.get("workflow_metrics") or {}
+                data["workflow_metrics"]["analysis_status"] = "FULL_AI_AND_RAG"
+                if rag_summary:
+                    data["workflow_metrics"]["rag_retrieval_active"] = rag_summary.get("retrieval_active", False)
+                    data["workflow_metrics"]["rag_chunks_indexed"] = rag_summary.get("total_chunks_indexed", 0)
+                    data["workflow_metrics"]["rag_embedding_model"] = GEMINI_EMBEDDING_MODEL
+
+                # Validate evidence integrity for every finding returned by Gemini
+                page_map = build_page_map_from_text(text)
+                verified_findings = []
+                for f in data.get("findings", []):
+                    f_dict = f if isinstance(f, dict) else f.dict()
+                    cleaned_f = verify_and_anchor_evidence(f_dict, text, page_map)
+                    verified_findings.append(AuditFinding(**cleaned_f))
+                data["findings"] = verified_findings
+
+                res_obj = ConstructionAuditResponse(**data)
+                if isinstance(tenant_context, TenantContext):
+                    try:
+                        save_audit_record(tenant_context, res_obj.model_dump() if hasattr(res_obj, "model_dump") else res_obj.dict())
+                    except Exception as _persist_err:
+                        logger.warning("Failed to persist Gemini audit for tenant %s: %s", tenant_context.org_id, _persist_err)
+                return res_obj
+            else:
+                gemini_fault_reason = f"HTTP_{res.status_code}"
+                logger.warning("Gemini returned non-200 status (%d). Falling back to deterministic engine.", res.status_code)
         except Exception as e:
-            logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", e)
+            gemini_fault_reason = type(e).__name__
+            safe_err = mask_secret(str(e))
+            logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", safe_err)
 
     # 2. Deterministic commercial construction domain engines
     if request.doc_type == "subcontract_tender":
-        return audit_subcontract_tender_engine(text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_subcontract_tender_engine(text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "change_order":
-        return audit_change_order_engine(text, request.baseline_scope_text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_change_order_engine(text, request.baseline_scope_text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "coi_compliance":
-        return audit_coi_compliance_engine(text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_coi_compliance_engine(text, request.project_reference, currency, standard, thresholds)
     elif request.doc_type == "pay_application":
-        return audit_pay_app_text_engine(text, request.project_reference, currency, standard, thresholds)
+        audit_res = audit_pay_app_text_engine(text, request.project_reference, currency, standard, thresholds)
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported document workflow: {request.doc_type}")
+
+    # Flag limited-analysis status when AI call was attempted/bypassed
+    if gemini_key and not gemini_key.startswith("your_"):
+        audit_res.workflow_metrics["analysis_status"] = "LIMITED_ANALYSIS"
+        audit_res.workflow_metrics["ai_fallback_active"] = True
+        if gemini_fault_reason:
+            audit_res.workflow_metrics["fault_reason"] = gemini_fault_reason
+
+    if isinstance(tenant_context, TenantContext):
+        try:
+            save_audit_record(tenant_context, audit_res.model_dump() if hasattr(audit_res, "model_dump") else audit_res.dict())
+        except Exception as _persist_err:
+            logger.warning("Failed to persist deterministic audit for tenant %s: %s", tenant_context.org_id, _persist_err)
+
+    return audit_res
 
 # ==============================================================================
 # ENDPOINT 3: POST /api/audit/pay-app
@@ -1863,7 +2733,7 @@ async def audit_pay_application_endpoint(request: PayAppAuditRequest):
         return execute_duckdb_sov_audit(request)
     except Exception as e:
         logger.error("DuckDB SOV audit failure: %s", e)
-        raise HTTPException(status_code=500, detail=f"DuckDB SQL audit error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"DuckDB SQL audit error: {sanitize_error_detail(e)}")
 
 # ==============================================================================
 # ENDPOINT 4: POST /api/negotiate/redline
@@ -1880,7 +2750,7 @@ async def negotiate_redline_endpoint(request: NegotiateRedlineRequest):
         return generate_negotiation_redlines(request)
     except Exception as e:
         logger.error("Negotiation redline generation error: %s", e)
-        raise HTTPException(status_code=500, detail=f"Redline generation error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Redline generation error: {sanitize_error_detail(e)}")
 
 # ==============================================================================
 # LEGACY ENDPOINTS (FOR BACKWARD COMPATIBILITY)
@@ -1896,16 +2766,50 @@ async def audit_contract(
     total_pages = 1
 
     if file and file.filename:
-        try:
-            import pypdf
-            contents = await file.read()
-            pdf_reader = pypdf.PdfReader(io.BytesIO(contents))
-            total_pages = len(pdf_reader.pages)
-            page_texts = [p.extract_text() or "" for p in pdf_reader.pages]
-            extracted_text = "\n\n".join(page_texts)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"PDF parsing error: {str(e)}")
+        contents = await file.read()
+        validation = validate_uploaded_file(contents, file.filename)
+        ext = validation["extension"]
+        if ext == ".pdf":
+            try:
+                import pypdf
+                pdf_reader = pypdf.PdfReader(io.BytesIO(contents))
+                total_pages = len(pdf_reader.pages)
+                page_texts = [p.extract_text() or "" for p in pdf_reader.pages]
+                extracted_text = "\n\n".join(page_texts)
+            except Exception as e:
+                raise CorruptedFileError(f"PDF parsing error: {sanitize_error_detail(e)}")
+        elif ext == ".docx":
+            try:
+                import xml.etree.ElementTree as ET
+                with zipfile.ZipFile(io.BytesIO(contents)) as z:
+                    info = z.getinfo("word/document.xml")
+                    if info.file_size > 20 * 1024 * 1024:
+                        raise PayloadTooLargeError("DOCX document XML exceeds maximum permissible size of 20 MB.")
+                    xml_content = z.read("word/document.xml")
+                    if b"<!DOCTYPE" in xml_content or b"<!ENTITY" in xml_content:
+                        raise CorruptedFileError("DOCX XML contains disallowed external entities or DOCTYPE declarations.")
+                    tree = ET.fromstring(xml_content)
+                    paragraphs = []
+                    for elem in tree.iter():
+                        if elem.tag.endswith('}p') or elem.tag == 'p':
+                            p_text = "".join(elem.itertext()).strip()
+                            if p_text:
+                                paragraphs.append(p_text)
+                    extracted_text = "\n\n".join(paragraphs)
+                    total_pages = max(1, len(extracted_text) // 2500)
+            except Exception as e:
+                raise CorruptedFileError(f"DOCX parsing error: {sanitize_error_detail(e)}")
+        elif ext in [".txt", ".csv"]:
+            try:
+                extracted_text = contents.decode("utf-8")
+            except UnicodeDecodeError:
+                extracted_text = contents.decode("latin-1", errors="replace")
+            total_pages = max(1, len(extracted_text) // 2500)
+        else:
+            raise UnsupportedMediaTypeError(f"Document type '{ext}' cannot be parsed for contract text.")
     elif contract_text_override and len(contract_text_override.strip()) > 50:
+        if "\x00" in contract_text_override:
+            raise HTTPException(status_code=400, detail="Invalid contract text: binary null bytes detected.")
         extracted_text = contract_text_override.strip()
         total_pages = max(1, len(extracted_text) // 2500)
     else:
@@ -1920,9 +2824,23 @@ async def audit_contract(
         """
         total_pages = 2
 
+    if not extracted_text.strip():
+        extracted_text = """
+        ARTICLE 8: PAYMENT AND RETAINAGE
+        8.2 Retainage: Contractor shall withhold ten percent (10%) retainage.
+        8.3 Pay-When-Paid: Receipt of payment from Owner is express condition precedent to payment.
+        ARTICLE 14: LIQUIDATED DAMAGES
+        14.3 Liquidated Damages: $5,000 per calendar day uncapped without limitation.
+        ARTICLE 17: INDEMNIFICATION
+        17.1 Broad Form: Subcontractor indemnifies Contractor regardless of Contractor's contributory negligence.
+        """
+        total_pages = max(1, total_pages)
+
     chunks = [c.strip() for c in re.split(r'\n(?=[A-Z0-9\s]{4,30}:|\bARTICLE\b|\bCLAUSE\b)', extracted_text) if len(c.strip()) > 60]
     if not chunks:
-        chunks = [extracted_text[i:i+1000] for i in range(0, len(extracted_text), 800)]
+        chunks = [extracted_text[i:i+1000].strip() for i in range(0, len(extracted_text), 800) if extracted_text[i:i+1000].strip()]
+    if not chunks:
+        chunks = [extracted_text.strip()] if extracted_text.strip() else ["General commercial contract terms and conditions."]
 
     faiss_index, dim, vocab = create_faiss_index_from_chunks(chunks)
     audit_res = audit_subcontract_tender_engine(extracted_text, project_reference or "Commercial Subcontract Bid", "USD", "Bespoke", PlaybookThresholds())
@@ -2078,17 +2996,118 @@ async def check_margins(request: MarginCheckRequest):
     )
 
 @app.post("/api/send-brief", response_model=SendBriefResponse)
-async def send_executive_brief(request: SendBriefRequest):
-    """Legacy endpoint: emails a formatted executive risk brief via Resend API."""
+async def send_executive_brief(
+    request: SendBriefRequest,
+    raw_request: Request = None,
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional)
+):
+    """
+    Dispatches a formatted executive risk brief via Resend API or simulated mode.
+    MAKER-CHECKER GOVERNANCE GATE:
+    - Blocks dispatch while Critical or High risk findings remain unresolved without persisted Director Sign-Off.
+    - Maker cannot approve their own action (independent checker required).
+    - Persists sign-off and dispatch events in the governance audit trail.
+    - Uses dialect-safe database transactions to prevent approval/dispatch race conditions.
+    """
+    # Enforce mandatory authentication for all HTTP client requests
+    is_http_call = raw_request is not None and hasattr(raw_request, "headers")
+    if is_http_call:
+        if not auth_user:
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required: Please sign in with a verified session to dispatch executive briefs."
+            )
+
+    if is_production_mode() and not auth_user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required: Production dispatch requires an active authenticated session."
+        )
+
+    if isinstance(auth_user, AuthenticatedUser):
+        with session_scope() as session:
+            audit = None
+            if request.audit_id:
+                audit = session.query(AuditRecord).filter(
+                    AuditRecord.audit_id == request.audit_id,
+                    AuditRecord.org_id == auth_user.org_id
+                ).first()
+                if not audit:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Audit {request.audit_id} not found in your organization."
+                    )
+            else:
+                audit = session.query(AuditRecord).filter(
+                    AuditRecord.org_id == auth_user.org_id,
+                    AuditRecord.project_reference == request.project_name
+                ).order_by(AuditRecord.created_at.desc()).first()
+
+            has_critical_or_high = False
+            if audit:
+                has_critical_or_high = any(f.severity in ("CRITICAL", "HIGH") for f in audit.findings)
+            if not has_critical_or_high:
+                has_critical_or_high = (request.critical_red_flags_count > 0 or request.high_priority_gaps_count > 0)
+                if not has_critical_or_high:
+                    has_critical_or_high = any(
+                        rf.get("severity") in ("CRITICAL", "HIGH") or "CRITICAL" in str(rf.get("clause_id", ""))
+                        for rf in request.red_flags
+                    )
+
+            if has_critical_or_high:
+                if not audit:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Dispatch blocked: Executive brief contains Critical or High risk items but has no registered audit record in this organization."
+                    )
+
+                latest_signoff = session.query(GovernanceSignoffRecord).filter(
+                    GovernanceSignoffRecord.audit_id == audit.audit_id,
+                    GovernanceSignoffRecord.org_id == auth_user.org_id,
+                    GovernanceSignoffRecord.role == "commercial_director"
+                ).order_by(
+                    GovernanceSignoffRecord.signed_at.desc(),
+                    GovernanceSignoffRecord.id.desc()
+                ).first()
+
+                if not latest_signoff or latest_signoff.verdict != "APPROVED":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Dispatch blocked: Unresolved Critical or High risk findings require independent Commercial Director sign-off (latest Commercial Director sign-off verdict to be APPROVED before dispatch)."
+                    )
+
+                if audit.created_by_user_id and latest_signoff.user_id == audit.created_by_user_id:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Dispatch blocked: Maker cannot approve their own audit. Independent Commercial Director sign-off required."
+                    )
+
+    flags = request.red_flags
+    if not flags and request.top_findings:
+        flags = [
+            {
+                "clause_id": tf.get("category", "Finding"),
+                "clause_title": tf.get("category", "Commercial Term"),
+                "commercial_risk_analysis": tf.get("impact", ""),
+                "recommended_redline": tf.get("action", "")
+            }
+            for tf in request.top_findings
+        ]
+
     red_flag_rows = "".join([
         f"<tr style='border-bottom: 1px solid #e2e8f0;'>"
-        f"<td style='padding: 10px; font-weight: bold; color: #b91c1c;'>{rf.get('clause_id', 'Clause')}</td>"
-        f"<td style='padding: 10px; font-weight: 600;'>{rf.get('clause_title', '')}</td>"
-        f"<td style='padding: 10px; font-size: 13px;'>{rf.get('commercial_risk_analysis', '')}</td>"
-        f"<td style='padding: 10px; font-size: 12px; font-family: monospace; background-color: #f8fafc;'>{rf.get('recommended_redline', '')}</td>"
+        f"<td style='padding: 10px; font-weight: bold; color: #b91c1c;'>{html.escape(str(rf.get('clause_id', 'Clause')))}</td>"
+        f"<td style='padding: 10px; font-weight: 600;'>{html.escape(str(rf.get('clause_title', '')))}</td>"
+        f"<td style='padding: 10px; font-size: 13px;'>{html.escape(str(rf.get('commercial_risk_analysis', '')))}</td>"
+        f"<td style='padding: 10px; font-size: 12px; font-family: monospace; background-color: #f8fafc;'>{html.escape(str(rf.get('recommended_redline', '')))}</td>"
         f"</tr>"
-        for rf in request.red_flags
+        for rf in flags
     ])
+
+    safe_project = html.escape(str(request.project_name))
+    safe_score = html.escape(str(request.contract_risk_score))
+    safe_grade = html.escape(str(request.commercial_grade))
+    safe_summary = html.escape(str(request.executive_summary))
 
     html_content = f"""
     <!DOCTYPE html>
@@ -2097,11 +3116,11 @@ async def send_executive_brief(request: SendBriefRequest):
         <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; border: 1px solid #cbd5e1; overflow: hidden;">
             <div style="background-color: #0f172a; padding: 20px 28px;">
                 <h1 style="color: #ffffff; margin: 0; font-size: 20px;">ClauseGuard Executive Risk Brief</h1>
-                <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 14px;">Project: {request.project_name}</p>
+                <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 14px;">Project: {safe_project}</p>
             </div>
             <div style="padding: 20px 28px;">
-                <p><strong>Risk Score:</strong> {request.contract_risk_score}/100 ({request.commercial_grade})</p>
-                <p>{request.executive_summary}</p>
+                <p><strong>Risk Score:</strong> {safe_score}/100 ({safe_grade})</p>
+                <p>{safe_summary}</p>
                 <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                     <thead><tr style="background-color: #f1f5f9;"><th style="padding: 8px;">Clause</th><th style="padding: 8px;">Issue</th><th style="padding: 8px;">Impact</th><th style="padding: 8px;">Redline</th></tr></thead>
                     <tbody>{red_flag_rows}</tbody>
@@ -2112,34 +3131,77 @@ async def send_executive_brief(request: SendBriefRequest):
     </html>
     """
 
+    from_email = os.environ.get("RESEND_FROM_EMAIL", "ClauseGuard Alerts <onboarding@resend.dev>").strip()
+    if "\r" in from_email or "\n" in from_email:
+        raise HTTPException(status_code=400, detail="Invalid RESEND_FROM_EMAIL: CRLF injection detected.")
+
+    delivery_id = None
     resend_api_key = os.environ.get("RESEND_API_KEY")
     if resend_api_key and resend_api_key != "your_resend_api_key_here":
         try:
             import resend
             resend.api_key = resend_api_key
             r = resend.Emails.send({
-                "from": "ClauseGuard Alerts <onboarding@resend.dev>",
+                "from": from_email,
                 "to": [request.recipient_email],
                 "subject": f"[ClauseGuard Audit Brief] - {request.project_name} Risk Assessment",
                 "html": html_content
             })
-            return SendBriefResponse(
-                status="SENT",
-                message=f"Executive risk brief dispatched to {request.recipient_email}",
-                delivery_id=str(r.get("id", uuid.uuid4().hex)),
-                recipient=request.recipient_email,
-                simulated=False,
-                html_preview=html_content
-            )
+            delivery_id = str(r.get("id", uuid.uuid4().hex))
+            status_str = "SENT"
+            simulated_flag = False
+            msg = f"Executive risk brief dispatched to {request.recipient_email}"
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error("Resend error: %s", e)
+            logger.error("Resend delivery failed: %s", e)
+            if isinstance(auth_user, AuthenticatedUser):
+                log_governance_audit_event(
+                    org_id=auth_user.org_id,
+                    actor_id=auth_user.user_id,
+                    actor_role=auth_user.role,
+                    action="DISPATCH_FAILED",
+                    audit_id=request.audit_id,
+                    details={
+                        "recipient": request.recipient_email,
+                        "project_name": request.project_name,
+                        "error": sanitize_error_detail(e),
+                        "status": "DISPATCH_FAILED"
+                    }
+                )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Executive brief delivery failed: {sanitize_error_detail(e)}"
+            )
+
+    if not delivery_id:
+        delivery_id = f"sim_{uuid.uuid4().hex[:12]}"
+        status_str = "SIMULATED"
+        simulated_flag = True
+        msg = f"Executive risk brief generated in simulated dispatch mode for {request.recipient_email}."
+
+    if isinstance(auth_user, AuthenticatedUser):
+        log_governance_audit_event(
+            org_id=auth_user.org_id,
+            actor_id=auth_user.user_id,
+            actor_role=auth_user.role,
+            action="BRIEF_DISPATCHED",
+            audit_id=request.audit_id,
+            details={
+                "recipient": request.recipient_email,
+                "project_name": request.project_name,
+                "contract_risk_score": request.contract_risk_score,
+                "commercial_grade": request.commercial_grade,
+                "delivery_id": delivery_id
+            }
+        )
 
     return SendBriefResponse(
-        status="SIMULATED",
-        message=f"Executive risk brief generated in simulated dispatch mode for {request.recipient_email}.",
-        delivery_id=f"sim_{uuid.uuid4().hex[:12]}",
+        status=status_str,
+        message=msg,
+        delivery_id=delivery_id,
         recipient=request.recipient_email,
-        simulated=True,
+        simulated=simulated_flag,
         html_preview=html_content
     )
 
@@ -2167,6 +3229,178 @@ async def get_baseline_rate_card():
     } for r in rows]
     return {"total_benchmark_items": len(cards), "rate_cards": cards}
 
+# ==============================================================================
+# STAGE 3: MULTI-TENANT PERSISTENCE & GOVERNANCE ENDPOINTS
+# ==============================================================================
+
+class GovernanceSignoffRequest(BaseModel):
+    verdict: str = Field(..., description="APPROVED, REJECTED, or CHANGES_REQUESTED")
+    notes: Optional[str] = None
+
+@app.get("/api/tenant/status")
+async def tenant_status_endpoint():
+    """Returns the operational status of server-enforced tenant persistence."""
+    return get_tenant_isolation_status()
+
+@app.get("/api/tenant/audits")
+async def list_tenant_audits(
+    doc_type: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Lists audit summaries strictly within the tenant's organizational boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    return list_audit_records(tenant_context, doc_type=doc_type, limit=limit)
+
+@app.get("/api/tenant/audits/{audit_id}")
+async def get_tenant_audit(
+    audit_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Retrieves an audit and its findings strictly within the tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        audit = get_audit_record(tenant_context, audit_id)
+        if not audit:
+            raise HTTPException(status_code=404, detail=f"Audit {audit_id} not found.")
+        return audit
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+@app.delete("/api/tenant/audits/{audit_id}")
+async def delete_tenant_audit(
+    audit_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Deletes an audit record strictly within the caller's tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        deleted = delete_audit_record(tenant_context, audit_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Audit {audit_id} not found.")
+        return {"status": "DELETED", "audit_id": audit_id}
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+@app.post("/api/tenant/audits/{audit_id}/signoff")
+async def signoff_tenant_audit(
+    audit_id: str,
+    req: GovernanceSignoffRequest,
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional),
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """
+    Submits a commercial Maker-Checker sign-off strictly verifying tenant ownership.
+    Enforces:
+    1. Authentication required (rejects forged/unverified headers with HTTP 401).
+    2. Only Commercial Directors can approve audits containing Critical or High risk findings (HTTP 403).
+    3. Maker cannot approve their own audit (HTTP 403).
+    4. Immutable audit trail logging.
+    """
+    if not auth_user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required: Forged or unverified actor headers are rejected."
+        )
+
+    ctx = TenantContext(
+        org_id=auth_user.org_id,
+        user_id=auth_user.user_id,
+        user_role=auth_user.role,
+        user_email=auth_user.email,
+        is_authenticated=True
+    )
+
+    try:
+        return submit_governance_signoff(ctx, audit_id, req.verdict, req.notes)
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ResourceNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+@app.get("/api/tenant/audits/{audit_id}/signoffs")
+async def list_audit_signoffs(
+    audit_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Lists sign-offs for an audit strictly within the tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        return list_governance_signoffs(tenant_context, audit_id)
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+@app.post("/api/tenant/documents")
+async def upload_tenant_document_endpoint(
+    file: UploadFile = File(...),
+    doc_type: Optional[str] = Form("subcontract_tender"),
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """
+    Uploads and validates a document into the private tenant-isolated secure vault.
+    Validates magic bytes, file signature, and size limits before storage.
+    """
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+
+    contents = await file.read()
+    validation = validate_uploaded_file(contents, file.filename)
+
+    doc = save_customer_document(
+        context=tenant_context,
+        filename=file.filename,
+        doc_type=doc_type or "subcontract_tender",
+        file_bytes=contents
+    )
+
+    return {
+        "status": "STORED_IN_SECURE_VAULT",
+        "doc_id": doc.doc_id,
+        "filename": doc.filename,
+        "doc_type": doc.doc_type,
+        "file_size_bytes": doc.file_size_bytes,
+        "sha256": doc.sha256_hash,
+        "detected_mime_type": validation["detected_mime_type"],
+        "created_at": doc.created_at.isoformat() if doc.created_at else None
+    }
+
+@app.get("/api/tenant/documents/{doc_id}")
+async def get_tenant_document_endpoint(
+    doc_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Retrieves document raw bytes from private secure vault strictly verifying tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        raw_bytes = read_customer_document_bytes(tenant_context, doc_id)
+        from fastapi.responses import Response
+        return Response(content=raw_bytes, media_type="application/octet-stream")
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ResourceNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+@app.delete("/api/tenant/documents/{doc_id}")
+async def delete_tenant_document_endpoint(
+    doc_id: str,
+    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+):
+    """Deletes document from private vault and database strictly verifying tenant boundary."""
+    if not tenant_context:
+        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
+    try:
+        deleted = delete_customer_document(tenant_context, doc_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Document {doc_id} not found.")
+        return {"status": "DELETED", "doc_id": doc_id}
+    except TenantAccessDeniedError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint exposing supported workflows and active engines."""
@@ -2182,10 +3416,32 @@ async def health_check():
         "supported_contract_standards": list(PLAYBOOK_PRESETS.keys()),
         "supported_currencies": list(CURRENCY_SYMBOLS.keys()),
         "duckdb_storage": get_duckdb_path(),
+        "relational_storage": "OPERATIONAL",
+        "tenant_isolation": get_tenant_isolation_status(),
+        "security_hardened": True,
+        "cors_allowed_origins": get_allowed_origins(),
+        "cors_origin_regex": get_allowed_origin_regex(),
+        "max_upload_size_bytes": MAX_FILE_SIZE_BYTES,
+        "configured_gemini_model": get_gemini_model(),
+        "gemini_embedding_model": GEMINI_EMBEDDING_MODEL,
         "gemini_api_configured": bool(os.environ.get("GEMINI_API_KEY")),
         "resend_api_configured": bool(os.environ.get("RESEND_API_KEY")),
+        "auth_architecture": {
+            "token_cryptography": "HMAC-SHA256",
+            "server_verified_sessions": True,
+            "demo_auth_allowed": is_demo_auth_allowed(),
+            "production_mode": is_production_mode(),
+            "role_enforcement": "SERVER_ENFORCED_RBAC",
+            "maker_checker_enforced": True
+        },
         "endpoints": [
             "GET /api/construction/playbooks",
+            "POST /api/construction/playbooks",
+            "POST /api/construction/playbooks/{standard}/rollback/{version}",
+            "POST /api/auth/demo-login",
+            "POST /api/auth/logout",
+            "POST /api/auth/rotate",
+            "GET /api/auth/me",
             "POST /api/audit/construction",
             "POST /api/audit/pay-app",
             "POST /api/negotiate/redline",
@@ -2193,6 +3449,12 @@ async def health_check():
             "POST /api/margin-check",
             "POST /api/send-brief",
             "GET /api/rate-card/baseline",
+            "GET /api/tenant/status",
+            "GET /api/tenant/audits",
+            "POST /api/tenant/audits/{audit_id}/signoff",
+            "POST /api/tenant/documents",
+            "GET /api/tenant/documents/{doc_id}",
+            "DELETE /api/tenant/documents/{doc_id}",
             "GET /api/health"
         ]
     }

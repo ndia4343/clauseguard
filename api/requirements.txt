@@ -5,6 +5,7 @@ python-multipart>=0.0.9
 pypdf>=4.2.0
 faiss-cpu>=1.8.0
 duckdb>=0.10.0
+sqlalchemy>=2.0.0
 google-generativeai>=0.8.0
 resend>=2.1.0
 numpy>=1.24.0

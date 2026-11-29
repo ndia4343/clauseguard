@@ -412,15 +412,46 @@ export function ClauseAuditFeed({
                   )}
                 </div>
 
-                {/* 2. Verbatim Excerpt */}
-                {finding.verbatim_excerpt && (
-                  <div className="px-3 py-1.5 bg-stone-50/40 border-b border-stone-100/70 text-[11px] font-mono text-charcoal-800 italic leading-snug truncate">
-                    <span className="text-stone-400 not-italic mr-1.5 font-sans font-medium text-[10px] uppercase">
-                      Excerpt:
-                    </span>
-                    &ldquo;{finding.verbatim_excerpt}&rdquo;
+                {/* 2. Verbatim Excerpt or Omission Indicator */}
+                {finding.verbatim_excerpt ? (
+                  <div className="px-3 py-1.5 bg-stone-50/50 border-b border-stone-100 text-[11px] font-mono text-charcoal-800 leading-snug flex items-center justify-between gap-2">
+                    <div className="truncate flex-1">
+                      <span className="text-stone-400 not-italic mr-1.5 font-sans font-medium text-[10px] uppercase">
+                        Source Excerpt:
+                      </span>
+                      <span className="italic font-medium">&ldquo;{finding.verbatim_excerpt}&rdquo;</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono not-italic text-stone-500">
+                      {finding.clause_reference && (
+                        <span className="bg-white border border-stone-200 px-1.5 py-0.5 rounded font-semibold text-charcoal-800">
+                          {finding.clause_reference}
+                        </span>
+                      )}
+                      {finding.page_number && (
+                        <span className="bg-stone-100 border border-stone-200 px-1.5 py-0.5 rounded font-semibold">
+                          p. {finding.page_number}
+                        </span>
+                      )}
+                      <span className="text-sage-700 font-semibold bg-sage-50 border border-sage-200 px-1.5 py-0.2 rounded text-[9px] uppercase tracking-wider">
+                        Verified
+                      </span>
+                    </div>
                   </div>
-                )}
+                ) : finding.is_omission || finding.evidence_status === "POTENTIAL_OMISSION" ? (
+                  <div className="px-3 py-1.5 bg-amber-50/50 border-b border-amber-100/70 text-[11px] font-mono text-amber-900 leading-snug flex items-center justify-between gap-2">
+                    <div className="truncate flex-1 flex items-center gap-1.5">
+                      <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                        Omission
+                      </span>
+                      <span className="text-stone-600 font-sans text-xs">
+                        No supporting clause found in submitted agreement.
+                      </span>
+                    </div>
+                    <span className="text-amber-700 font-semibold text-[9.5px] uppercase font-mono">
+                      Contract Gap
+                    </span>
+                  </div>
+                ) : null}
 
                 {/* 3. Card Body */}
                 <div className="p-3 space-y-2">

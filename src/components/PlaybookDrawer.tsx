@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { PlaybookSettings, CurrencyCode, UserRole } from "@/lib/types";
-import { X, Sliders, Shield, RefreshCw, Check, Lock } from "lucide-react";
+import { X, Sliders, Shield, RefreshCw, Check, Lock, RotateCcw } from "lucide-react";
 
 interface PlaybookDrawerProps {
   isOpen: boolean;
@@ -11,6 +11,8 @@ interface PlaybookDrawerProps {
   currentSettings: PlaybookSettings;
   onSaveSettings: (settings: PlaybookSettings) => void;
   activeRole?: UserRole;
+  playbookVersion?: number;
+  onRollbackVersion?: (targetVersion: number) => void;
 }
 
 export function PlaybookDrawer({
@@ -20,6 +22,8 @@ export function PlaybookDrawer({
   currentSettings,
   onSaveSettings,
   activeRole = "commercial_director",
+  playbookVersion = 1,
+  onRollbackVersion,
 }: PlaybookDrawerProps) {
   const [settings, setSettings] = useState<PlaybookSettings>(currentSettings);
   const [isSaved, setIsSaved] = useState<boolean>(false);
@@ -302,6 +306,27 @@ export function PlaybookDrawer({
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Version & Rollback Control */}
+          <div className="px-4 py-2 bg-stone-100 border-t border-stone-200 flex items-center justify-between text-xs font-mono text-stone-600">
+            <span className="flex items-center gap-1.5">
+              <span>Governance Version:</span>
+              <span className="px-1.5 py-0.5 rounded bg-charcoal-900 text-gold-400 font-bold">
+                v{playbookVersion}
+              </span>
+            </span>
+            {isDirector && playbookVersion > 1 && onRollbackVersion && (
+              <button
+                type="button"
+                onClick={() => onRollbackVersion(playbookVersion - 1)}
+                className="text-amber-800 hover:text-amber-950 font-semibold underline flex items-center gap-1 hover:bg-amber-100 px-1.5 py-0.5 rounded transition-colors"
+                title={`Roll back to Playbook v${playbookVersion - 1}`}
+              >
+                <RotateCcw className="w-3 h-3 text-amber-700" />
+                <span>Rollback to v{playbookVersion - 1}</span>
+              </button>
+            )}
           </div>
 
           {/* Drawer Footer */}
