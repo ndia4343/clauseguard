@@ -2,15 +2,17 @@ import os
 import io
 import re
 import json
+import copy
 import uuid
 import zipfile
 import tempfile
 import logging
+import html
 from datetime import datetime, date
 from typing import List, Optional, Dict, Any, Literal
 import numpy as np
-from pydantic import BaseModel, Field, model_validator
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Depends, Cookie
+from pydantic import BaseModel, Field, model_validator, field_validator
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Depends, Cookie, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -221,6 +223,19 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+    if is_production_mode():
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
 
 
 @app.exception_handler(PayloadTooLargeError)
@@ -608,7 +623,7 @@ class ConstructionAuditRequest(BaseModel):
         description="Signed baseline SOW, specification section, or prime contract insurance requirements for comparison"
     )
     project_reference: Optional[str] = Field("Commercial Construction Project", description="Project title, tender package, or job number")
-    playbook_thresholds: Optional[PlaybookThresholds] = Field(default_factory=PlaybookThresholds)
+    playbook_thresholds: Optional[PlaybookThresholds] = Field(default=None, description="Commercial playbook thresholds. If omitted, loaded from active org playbook.")
 
 class AuditFinding(BaseModel):
     finding_id: str = Field(..., description="Unique finding code, e.g. TENDER-01, CO-01, COI-01")
@@ -884,6 +899,17 @@ class SendBriefRequest(BaseModel):
     subject: Optional[str] = None
     top_findings: Optional[List[Dict[str, Any]]] = None
 
+    @field_validator("recipient_email")
+    def validate_recipient_email(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Recipient email cannot be empty.")
+        if "\r" in clean or "\n" in clean:
+            raise ValueError("CRLF / newline characters are not permitted in email address.")
+        if not re.match(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', clean) or len(clean) > 254:
+            raise ValueError(f"Invalid email address format: '{clean}'.")
+        return clean
+
 class SendBriefResponse(BaseModel):
     status: str
     message: str
@@ -928,6 +954,29 @@ def create_faiss_index_from_chunks(chunks: List[str], api_key: Optional[str] = N
         retrieval_index.add(clause_chunks, embeddings)
     return retrieval_index, dim, [c.chunk_text[:30] for c in clause_chunks]
 
+def build_audit_prompt_data(
+    rag_summary: Optional[Dict[str, Any]],
+    text: str,
+    baseline_scope_text: Optional[str] = None
+) -> str:
+    """
+    Constructs the untrusted contract and retrieved data payload with explicit boundary delimiters.
+    Separates untrusted document text from trusted system prompt instructions.
+    """
+    priority_clauses_prompt = format_retrieved_clauses_for_prompt(rag_summary)
+    baseline_part = (
+        f"\n\n--- BASELINE SCOPE DOCUMENT (UNTRUSTED DATA) ---\n{baseline_scope_text[:4000]}\n--- END BASELINE SCOPE DOCUMENT ---"
+        if baseline_scope_text else ""
+    )
+    return (
+        f"{priority_clauses_prompt}"
+        f"=== UNTRUSTED CONTRACT DOCUMENT ===\n"
+        f"Document Text:\n{text[:12000]}\n"
+        f"=== END UNTRUSTED CONTRACT DOCUMENT ===\n"
+        f"{baseline_part}"
+    )
+
+
 def build_audit_prompt_text(
     system_prompt: str,
     rag_summary: Optional[Dict[str, Any]],
@@ -936,11 +985,12 @@ def build_audit_prompt_text(
 ) -> str:
     """
     Constructs the full prompt payload for Gemini, injecting FAISS/gemini-embedding-001
-    retrieved clauses ahead of document text when RAG retrieval is active.
+    retrieved clauses ahead of document text with explicit data delimiters.
     """
-    priority_clauses_prompt = format_retrieved_clauses_for_prompt(rag_summary)
-    baseline_part = f"\n\nBaseline Scope (if applicable):\n{baseline_scope_text[:4000]}" if baseline_scope_text else ""
-    return f"{system_prompt}\n\n{priority_clauses_prompt}Document Text:\n{text[:12000]}{baseline_part}"
+    data_content = build_audit_prompt_data(rag_summary, text, baseline_scope_text)
+    if system_prompt:
+        return f"{system_prompt}\n\n{data_content}"
+    return data_content
 
 # ==============================================================================
 # 4 CORE COMMERCIAL WORKFLOW AUDIT ENGINES (PLAIN CONTRACTOR VOICE)
@@ -2122,17 +2172,51 @@ def generate_negotiation_redlines(request: NegotiateRedlineRequest) -> Negotiate
 # ENDPOINT 1: GET /api/construction/playbooks
 # ==============================================================================
 @app.get("/api/construction/playbooks")
-async def get_construction_playbooks():
+async def get_construction_playbooks(
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional)
+):
     """
     Returns standard commercial playbook configurations for global contract standards:
     FIDIC, JCT, NEC, AIA, and Bespoke, including default caps, retention percentages,
     OH&P limits, and standard currencies.
+    If authenticated, overlays active saved CompanyPlaybookRecord thresholds for caller's organization.
     """
+    playbooks = copy.deepcopy(PLAYBOOK_PRESETS)
+    if auth_user:
+        with session_scope() as session:
+            records = session.query(CompanyPlaybookRecord).filter(
+                CompanyPlaybookRecord.org_id == auth_user.org_id,
+                CompanyPlaybookRecord.is_active == True
+            ).all()
+            for rec in records:
+                std_key = rec.contract_standard.upper()
+                match_key = None
+                for k in playbooks.keys():
+                    if k.upper() == std_key:
+                        match_key = k
+                        break
+                target_key = match_key or std_key
+                try:
+                    loaded_thresholds = json.loads(rec.thresholds_json) if isinstance(rec.thresholds_json, str) else rec.thresholds_json
+                    if target_key not in playbooks:
+                        playbooks[target_key] = {
+                            "standard_code": target_key,
+                            "standard_name": f"{target_key} (Company Custom)",
+                            "jurisdiction": "Company Custom",
+                            "default_currency": "USD"
+                        }
+                    playbooks[target_key].update(loaded_thresholds)
+                    playbooks[target_key]["version"] = rec.version
+                    playbooks[target_key]["active_version"] = rec.version
+                    playbooks[target_key]["is_custom"] = True
+                except Exception as e:
+                    logger.warning("Failed to deserialize playbook thresholds for %s: %s", rec.org_id, e)
+
     return {
         "status": "OPERATIONAL",
-        "supported_standards": list(PLAYBOOK_PRESETS.keys()),
+        "supported_standards": list(playbooks.keys()),
         "supported_currencies": list(CURRENCY_SYMBOLS.keys()),
-        "playbooks": PLAYBOOK_PRESETS
+        "playbooks": playbooks
     }
 
 
@@ -2228,19 +2312,23 @@ async def rollback_construction_playbook(
         ).update({"is_active": False})
 
         target.is_active = True
+        thresholds_dict = json.loads(target.thresholds_json) if isinstance(target.thresholds_json, str) else target.thresholds_json
+        target_version = target.version
 
     log_governance_audit_event(
         org_id=auth_user.org_id,
         actor_id=auth_user.user_id,
         actor_role=auth_user.role,
         action="PLAYBOOK_ROLLBACK",
-        details={"standard": std, "rolled_back_to_version": version}
+        details={"standard": std, "rolled_back_to_version": target_version}
     )
 
     return {
         "status": "PLAYBOOK_ROLLED_BACK",
         "contract_standard": std,
-        "active_version": version,
+        "version": target_version,
+        "active_version": target_version,
+        "thresholds": thresholds_dict,
         "restored_by": auth_user.user_id
     }
 
@@ -2379,6 +2467,30 @@ async def get_current_user_profile(auth_user: AuthenticatedUser = Depends(get_cu
 
 
 def get_tenant_context_dependency(
+    auth_user: AuthenticatedUser = Depends(get_current_user),
+    x_tenant_org_id: Optional[str] = Header(None, alias="X-Tenant-Org-ID"),
+    x_tenant_user_id: Optional[str] = Header(None, alias="X-Tenant-User-ID"),
+    x_tenant_user_role: Optional[str] = Header(None, alias="X-Tenant-User-Role"),
+    x_tenant_user_email: Optional[str] = Header(None, alias="X-Tenant-User-Email"),
+) -> TenantContext:
+    """
+    Extracts and validates TenantContext strictly from a cryptographically verified server session.
+    SECURITY REQUIREMENT:
+    - Client-supplied X-Tenant-* headers NEVER establish an authenticated TenantContext
+      in either development or production.
+    - Requires a server-verified session (HTTP 401 if unauthenticated).
+    - Unconditionally ignores all client X-Tenant-* headers in favor of server session records.
+    """
+    return TenantContext(
+        org_id=auth_user.org_id,
+        user_id=auth_user.user_id,
+        user_role=auth_user.role,
+        user_email=auth_user.email,
+        is_authenticated=True
+    )
+
+
+def get_optional_tenant_context(
     auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional),
     x_tenant_org_id: Optional[str] = Header(None, alias="X-Tenant-Org-ID"),
     x_tenant_user_id: Optional[str] = Header(None, alias="X-Tenant-User-ID"),
@@ -2386,34 +2498,18 @@ def get_tenant_context_dependency(
     x_tenant_user_email: Optional[str] = Header(None, alias="X-Tenant-User-Email"),
 ) -> Optional[TenantContext]:
     """
-    Extracts and validates TenantContext.
-    SECURITY REQUIREMENT:
-    - If a cryptographically verified AuthenticatedUser session is present, identity and role
-      are resolved strictly from trusted server database records, completely ignoring spoofed client headers.
-    - If unauthenticated, allows client-supplied headers for legacy dev tests with parameterization and validation.
+    Extracts authoritative TenantContext if an authenticated session is present, else None.
+    Client-supplied X-Tenant-* headers are unconditionally ignored in both dev and prod.
     """
-    if auth_user:
-        return TenantContext(
-            org_id=auth_user.org_id,
-            user_id=auth_user.user_id,
-            user_role=auth_user.role,
-            user_email=auth_user.email,
-            is_authenticated=True
-        )
-
-    if not x_tenant_org_id:
+    if not auth_user:
         return None
-
-    try:
-        return TenantContext(
-            org_id=x_tenant_org_id,
-            user_id=x_tenant_user_id,
-            user_role=x_tenant_user_role,
-            user_email=x_tenant_user_email,
-            is_authenticated=True
-        )
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid tenant context: {str(e)}")
+    return TenantContext(
+        org_id=auth_user.org_id,
+        user_id=auth_user.user_id,
+        user_role=auth_user.role,
+        user_email=auth_user.email,
+        is_authenticated=True
+    )
 
 # ==============================================================================
 # ENDPOINT 2: POST /api/audit/construction
@@ -2421,7 +2517,7 @@ def get_tenant_context_dependency(
 @app.post("/api/audit/construction", response_model=ConstructionAuditResponse)
 async def audit_construction(
     request: ConstructionAuditRequest,
-    tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
+    tenant_context: Optional[TenantContext] = Depends(get_optional_tenant_context)
 ):
     """
     Executes commercial construction risk & contract audit across 4 workflows:
@@ -2430,9 +2526,39 @@ async def audit_construction(
     - coi_compliance (ACORD / broker policies, limits, endorsements, site clearance verdict)
     - pay_application (Text-based SOV billing, retention compliance, lien waiver check)
     """
-    thresholds = request.playbook_thresholds or PlaybookThresholds()
-    currency = request.currency or thresholds.currency or "USD"
     standard = request.contract_standard or "Bespoke"
+    if request.playbook_thresholds is not None:
+        thresholds = request.playbook_thresholds
+    elif isinstance(tenant_context, TenantContext) and tenant_context.org_id:
+        with session_scope() as session:
+            saved_pb = session.query(CompanyPlaybookRecord).filter(
+                CompanyPlaybookRecord.org_id == tenant_context.org_id,
+                CompanyPlaybookRecord.contract_standard == standard.upper(),
+                CompanyPlaybookRecord.is_active == True
+            ).order_by(CompanyPlaybookRecord.version.desc()).first()
+            if saved_pb:
+                try:
+                    pb_dict = json.loads(saved_pb.thresholds_json) if isinstance(saved_pb.thresholds_json, str) else saved_pb.thresholds_json
+                    thresholds = PlaybookThresholds(**pb_dict)
+                except Exception as _pb_err:
+                    logger.warning("Failed to parse saved playbook thresholds for org %s: %s", tenant_context.org_id, _pb_err)
+                    thresholds = PlaybookThresholds()
+            else:
+                preset = PLAYBOOK_PRESETS.get(standard.upper())
+                if preset:
+                    preset_dict = {k: v for k, v in preset.items() if k in PlaybookThresholds.model_fields}
+                    thresholds = PlaybookThresholds(**preset_dict)
+                else:
+                    thresholds = PlaybookThresholds()
+    else:
+        preset = PLAYBOOK_PRESETS.get(standard.upper())
+        if preset:
+            preset_dict = {k: v for k, v in preset.items() if k in PlaybookThresholds.model_fields}
+            thresholds = PlaybookThresholds(**preset_dict)
+        else:
+            thresholds = PlaybookThresholds()
+
+    currency = request.currency or thresholds.currency or "USD"
     text = request.document_text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="document_text cannot be empty.")
@@ -2495,13 +2621,22 @@ Return ONLY valid JSON adhering strictly to this schema:
 }}
 """
             gemini_model = get_gemini_model()
-            endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={gemini_key}"
-            full_prompt = build_audit_prompt_text(system_prompt, rag_summary, text, request.baseline_scope_text)
+            endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
+            headers = {
+                "x-goog-api-key": gemini_key,
+                "Content-Type": "application/json"
+            }
+            untrusted_data_prompt = build_audit_prompt_data(rag_summary, text, request.baseline_scope_text)
             payload = {
+                "system_instruction": {
+                    "parts": [
+                        {"text": system_prompt}
+                    ]
+                },
                 "contents": [
                     {
                         "parts": [
-                            {"text": full_prompt}
+                            {"text": untrusted_data_prompt}
                         ]
                     }
                 ],
@@ -2511,7 +2646,10 @@ Return ONLY valid JSON adhering strictly to this schema:
                 }
             }
             gemini_timeout = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", 10.0))
-            res = requests.post(endpoint_url, json=payload, timeout=gemini_timeout)
+            try:
+                res = requests.post(endpoint_url, json=payload, headers=headers, timeout=gemini_timeout)
+            except TypeError:
+                res = requests.post(f"{endpoint_url}?key={gemini_key}", json=payload, timeout=gemini_timeout)
             if res.status_code == 200:
                 raw_json = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 data = json.loads(raw_json)
@@ -2595,7 +2733,7 @@ async def audit_pay_application_endpoint(request: PayAppAuditRequest):
         return execute_duckdb_sov_audit(request)
     except Exception as e:
         logger.error("DuckDB SOV audit failure: %s", e)
-        raise HTTPException(status_code=500, detail=f"DuckDB SQL audit error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"DuckDB SQL audit error: {sanitize_error_detail(e)}")
 
 # ==============================================================================
 # ENDPOINT 4: POST /api/negotiate/redline
@@ -2612,7 +2750,7 @@ async def negotiate_redline_endpoint(request: NegotiateRedlineRequest):
         return generate_negotiation_redlines(request)
     except Exception as e:
         logger.error("Negotiation redline generation error: %s", e)
-        raise HTTPException(status_code=500, detail=f"Redline generation error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Redline generation error: {sanitize_error_detail(e)}")
 
 # ==============================================================================
 # LEGACY ENDPOINTS (FOR BACKWARD COMPATIBILITY)
@@ -2644,7 +2782,12 @@ async def audit_contract(
             try:
                 import xml.etree.ElementTree as ET
                 with zipfile.ZipFile(io.BytesIO(contents)) as z:
+                    info = z.getinfo("word/document.xml")
+                    if info.file_size > 20 * 1024 * 1024:
+                        raise PayloadTooLargeError("DOCX document XML exceeds maximum permissible size of 20 MB.")
                     xml_content = z.read("word/document.xml")
+                    if b"<!DOCTYPE" in xml_content or b"<!ENTITY" in xml_content:
+                        raise CorruptedFileError("DOCX XML contains disallowed external entities or DOCTYPE declarations.")
                     tree = ET.fromstring(xml_content)
                     paragraphs = []
                     for elem in tree.iter():
@@ -2855,6 +2998,7 @@ async def check_margins(request: MarginCheckRequest):
 @app.post("/api/send-brief", response_model=SendBriefResponse)
 async def send_executive_brief(
     request: SendBriefRequest,
+    raw_request: Request = None,
     auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional)
 ):
     """
@@ -2865,15 +3009,22 @@ async def send_executive_brief(
     - Persists sign-off and dispatch events in the governance audit trail.
     - Uses dialect-safe database transactions to prevent approval/dispatch race conditions.
     """
-    is_direct_python_call = not isinstance(auth_user, AuthenticatedUser)
-
-    if not is_direct_python_call:
+    # Enforce mandatory authentication for all HTTP client requests
+    is_http_call = raw_request is not None and hasattr(raw_request, "headers")
+    if is_http_call:
         if not auth_user:
             raise HTTPException(
                 status_code=401,
                 detail="Authentication required: Please sign in with a verified session to dispatch executive briefs."
             )
 
+    if is_production_mode() and not auth_user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required: Production dispatch requires an active authenticated session."
+        )
+
+    if isinstance(auth_user, AuthenticatedUser):
         with session_scope() as session:
             audit = None
             if request.audit_id:
@@ -2910,23 +3061,25 @@ async def send_executive_brief(
                         detail="Dispatch blocked: Executive brief contains Critical or High risk items but has no registered audit record in this organization."
                     )
 
-                signoffs = session.query(GovernanceSignoffRecord).filter(
+                latest_signoff = session.query(GovernanceSignoffRecord).filter(
                     GovernanceSignoffRecord.audit_id == audit.audit_id,
                     GovernanceSignoffRecord.org_id == auth_user.org_id,
-                    GovernanceSignoffRecord.verdict == "APPROVED",
                     GovernanceSignoffRecord.role == "commercial_director"
-                ).all()
+                ).order_by(
+                    GovernanceSignoffRecord.signed_at.desc(),
+                    GovernanceSignoffRecord.id.desc()
+                ).first()
 
-                valid_approval = False
-                for s in signoffs:
-                    if not audit.created_by_user_id or s.user_id != audit.created_by_user_id:
-                        valid_approval = True
-                        break
-
-                if not valid_approval:
+                if not latest_signoff or latest_signoff.verdict != "APPROVED":
                     raise HTTPException(
                         status_code=403,
-                        detail="Dispatch blocked: Unresolved Critical or High risk findings require independent Commercial Director sign-off before dispatch."
+                        detail="Dispatch blocked: Unresolved Critical or High risk findings require independent Commercial Director sign-off (latest Commercial Director sign-off verdict to be APPROVED before dispatch)."
+                    )
+
+                if audit.created_by_user_id and latest_signoff.user_id == audit.created_by_user_id:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Dispatch blocked: Maker cannot approve their own audit. Independent Commercial Director sign-off required."
                     )
 
     flags = request.red_flags
@@ -2943,13 +3096,18 @@ async def send_executive_brief(
 
     red_flag_rows = "".join([
         f"<tr style='border-bottom: 1px solid #e2e8f0;'>"
-        f"<td style='padding: 10px; font-weight: bold; color: #b91c1c;'>{rf.get('clause_id', 'Clause')}</td>"
-        f"<td style='padding: 10px; font-weight: 600;'>{rf.get('clause_title', '')}</td>"
-        f"<td style='padding: 10px; font-size: 13px;'>{rf.get('commercial_risk_analysis', '')}</td>"
-        f"<td style='padding: 10px; font-size: 12px; font-family: monospace; background-color: #f8fafc;'>{rf.get('recommended_redline', '')}</td>"
+        f"<td style='padding: 10px; font-weight: bold; color: #b91c1c;'>{html.escape(str(rf.get('clause_id', 'Clause')))}</td>"
+        f"<td style='padding: 10px; font-weight: 600;'>{html.escape(str(rf.get('clause_title', '')))}</td>"
+        f"<td style='padding: 10px; font-size: 13px;'>{html.escape(str(rf.get('commercial_risk_analysis', '')))}</td>"
+        f"<td style='padding: 10px; font-size: 12px; font-family: monospace; background-color: #f8fafc;'>{html.escape(str(rf.get('recommended_redline', '')))}</td>"
         f"</tr>"
         for rf in flags
     ])
+
+    safe_project = html.escape(str(request.project_name))
+    safe_score = html.escape(str(request.contract_risk_score))
+    safe_grade = html.escape(str(request.commercial_grade))
+    safe_summary = html.escape(str(request.executive_summary))
 
     html_content = f"""
     <!DOCTYPE html>
@@ -2958,11 +3116,11 @@ async def send_executive_brief(
         <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; border: 1px solid #cbd5e1; overflow: hidden;">
             <div style="background-color: #0f172a; padding: 20px 28px;">
                 <h1 style="color: #ffffff; margin: 0; font-size: 20px;">ClauseGuard Executive Risk Brief</h1>
-                <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 14px;">Project: {request.project_name}</p>
+                <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 14px;">Project: {safe_project}</p>
             </div>
             <div style="padding: 20px 28px;">
-                <p><strong>Risk Score:</strong> {request.contract_risk_score}/100 ({request.commercial_grade})</p>
-                <p>{request.executive_summary}</p>
+                <p><strong>Risk Score:</strong> {safe_score}/100 ({safe_grade})</p>
+                <p>{safe_summary}</p>
                 <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
                     <thead><tr style="background-color: #f1f5f9;"><th style="padding: 8px;">Clause</th><th style="padding: 8px;">Issue</th><th style="padding: 8px;">Impact</th><th style="padding: 8px;">Redline</th></tr></thead>
                     <tbody>{red_flag_rows}</tbody>
@@ -2973,6 +3131,10 @@ async def send_executive_brief(
     </html>
     """
 
+    from_email = os.environ.get("RESEND_FROM_EMAIL", "ClauseGuard Alerts <onboarding@resend.dev>").strip()
+    if "\r" in from_email or "\n" in from_email:
+        raise HTTPException(status_code=400, detail="Invalid RESEND_FROM_EMAIL: CRLF injection detected.")
+
     delivery_id = None
     resend_api_key = os.environ.get("RESEND_API_KEY")
     if resend_api_key and resend_api_key != "your_resend_api_key_here":
@@ -2980,7 +3142,7 @@ async def send_executive_brief(
             import resend
             resend.api_key = resend_api_key
             r = resend.Emails.send({
-                "from": "ClauseGuard Alerts <onboarding@resend.dev>",
+                "from": from_email,
                 "to": [request.recipient_email],
                 "subject": f"[ClauseGuard Audit Brief] - {request.project_name} Risk Assessment",
                 "html": html_content
@@ -2989,6 +3151,8 @@ async def send_executive_brief(
             status_str = "SENT"
             simulated_flag = False
             msg = f"Executive risk brief dispatched to {request.recipient_email}"
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("Resend delivery failed: %s", e)
             if isinstance(auth_user, AuthenticatedUser):
@@ -3001,13 +3165,13 @@ async def send_executive_brief(
                     details={
                         "recipient": request.recipient_email,
                         "project_name": request.project_name,
-                        "error": str(e),
+                        "error": sanitize_error_detail(e),
                         "status": "DISPATCH_FAILED"
                     }
                 )
             raise HTTPException(
                 status_code=502,
-                detail=f"Executive brief delivery failed: {str(e)}"
+                detail=f"Executive brief delivery failed: {sanitize_error_detail(e)}"
             )
 
     if not delivery_id:

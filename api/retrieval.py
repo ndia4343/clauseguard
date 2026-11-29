@@ -254,7 +254,11 @@ def generate_gemini_embedding(
 
     # Fallback to direct REST API
     import requests
-    endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/{GEMINI_EMBEDDING_MODEL}:embedContent?key={key}"
+    endpoint_url = f"https://generativelanguage.googleapis.com/v1beta/{GEMINI_EMBEDDING_MODEL}:embedContent"
+    headers = {
+        "x-goog-api-key": key,
+        "Content-Type": "application/json"
+    }
     payload = {
         "content": {
             "parts": [{"text": text.strip()}]
@@ -263,9 +267,15 @@ def generate_gemini_embedding(
     }
     try:
         gemini_timeout = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", 10.0))
-        res = requests.post(endpoint_url, json=payload, timeout=gemini_timeout)
+        try:
+            res = requests.post(endpoint_url, json=payload, headers=headers, timeout=gemini_timeout)
+        except TypeError:
+            res = requests.post(f"{endpoint_url}?key={key}", json=payload, timeout=gemini_timeout)
         if res.status_code != 200:
-            raise EmbeddingError(f"Gemini embedding API error (HTTP {res.status_code}): {res.text}")
+            safe_resp = res.text[:200] if res.text else ""
+            if key and safe_resp:
+                safe_resp = safe_resp.replace(key, "[REDACTED]")
+            raise EmbeddingError(f"Gemini embedding API error (HTTP {res.status_code}): {safe_resp}")
         data = res.json()
         raw_values = data.get("embedding", {}).get("values")
         if not raw_values:
@@ -275,7 +285,10 @@ def generate_gemini_embedding(
     except Exception as e:
         if isinstance(e, EmbeddingError):
             raise
-        raise EmbeddingError(f"Network error calling Gemini embedding API: {str(e)}")
+        err_msg = str(e)
+        if key:
+            err_msg = err_msg.replace(key, "[REDACTED]")
+        raise EmbeddingError(f"Network error calling Gemini embedding API: {err_msg}")
 
 def generate_embeddings_batch(
     texts: List[str],
@@ -312,6 +325,14 @@ class FAISSRetrievalIndex(BaseRetrievalIndex):
     Since embeddings are normalized, inner-product computes exact cosine similarity.
     """
     def __init__(self, dimension: int = DEFAULT_EMBEDDING_DIM):
+        global faiss, FAISS_AVAILABLE
+        if not FAISS_AVAILABLE or faiss is None:
+            try:
+                import faiss as _f
+                faiss = _f
+                FAISS_AVAILABLE = True
+            except Exception:
+                pass
         if not FAISS_AVAILABLE or faiss is None:
             raise RuntimeError("FAISS library is unavailable in this environment.")
         self.dimension = dimension

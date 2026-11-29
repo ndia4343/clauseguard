@@ -45,6 +45,9 @@ load_local_env_files()
 # ==============================================================================
 
 MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_UNCOMPRESSED_ARCHIVE_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_ZIP_ENTRIES_COUNT = 1000
+MAX_COMPRESSION_RATIO_LIMIT = 100.0
 DEFAULT_ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 SUPPORTED_GEMINI_MODELS = {"gemini-3.5-flash-lite", "gemini-3.8-flash"}
@@ -159,6 +162,27 @@ ZIP_MAGIC = b"PK\x03\x04"
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".txt", ".csv"}
 
 
+def _validate_zip_archive_safety(z: zipfile.ZipFile) -> None:
+    """Verifies that a ZIP archive does not exceed entry limits, compression ratios, or contain path traversal."""
+    infolist = z.infolist()
+    if len(infolist) > MAX_ZIP_ENTRIES_COUNT:
+        raise PayloadTooLargeError(
+            f"Archive member count ({len(infolist)}) exceeds maximum safety limit of {MAX_ZIP_ENTRIES_COUNT}."
+        )
+    total_uncompressed = 0
+    for info in infolist:
+        fname = info.filename
+        if ".." in fname or fname.startswith(("/", "\\")):
+            raise UnsupportedMediaTypeError("Archive contains unsafe path traversal member filenames.")
+        total_uncompressed += info.file_size
+        if total_uncompressed > MAX_UNCOMPRESSED_ARCHIVE_BYTES:
+            raise PayloadTooLargeError("Decompressed archive size exceeds maximum safety limit of 50 MB.")
+        if info.compress_size > 0:
+            ratio = info.file_size / info.compress_size
+            if ratio > MAX_COMPRESSION_RATIO_LIMIT and info.file_size > 1024 * 1024:
+                raise PayloadTooLargeError(f"Suspicious compression ratio ({ratio:.1f}:1) detected in archive member.")
+
+
 def validate_uploaded_file(
     file_bytes: bytes,
     declared_filename: str,
@@ -169,13 +193,18 @@ def validate_uploaded_file(
     Guarantees:
     - Enforces 15 MB maximum size limit (raises PayloadTooLargeError -> HTTP 413).
     - Verifies actual %PDF- signature for PDFs.
-    - Verifies ZIP signature and internal 'word/' structure for .docx.
-    - Verifies ZIP signature and internal 'xl/' structure for .xlsx.
+    - Verifies ZIP signature, safety ratios, and internal 'word/' structure for .docx.
+    - Verifies ZIP signature, safety ratios, and internal 'xl/' structure for .xlsx.
     - Verifies clean UTF-8 text without null-byte/binary payloads for .txt/.csv.
     - Rejects spoofed, corrupt, or executable files (raises UnsupportedMediaTypeError -> HTTP 415 or CorruptedFileError -> HTTP 400).
     """
     if not file_bytes or len(file_bytes) == 0:
         raise CorruptedFileError("Uploaded file payload is empty.")
+
+    if "\x00" in declared_filename:
+        raise CorruptedFileError("Null bytes detected in declared filename.")
+
+    clean_filename = os.path.basename(declared_filename.strip())
 
     # 1. Size limit enforcement
     if len(file_bytes) > max_size_bytes:
@@ -186,7 +215,7 @@ def validate_uploaded_file(
         )
 
     # 2. Extension check
-    _, ext = os.path.splitext(declared_filename.lower().strip())
+    _, ext = os.path.splitext(clean_filename.lower())
     if ext not in ALLOWED_EXTENSIONS:
         raise UnsupportedMediaTypeError(
             f"Unsupported file extension '{ext}'. Allowed extensions: {', '.join(sorted(ALLOWED_EXTENSIONS))}."
@@ -212,12 +241,15 @@ def validate_uploaded_file(
             )
         try:
             with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
+                _validate_zip_archive_safety(z)
                 namelist = z.namelist()
                 has_word = any(name.startswith("word/") for name in namelist)
                 if not has_word:
                     raise UnsupportedMediaTypeError(
                         "Spoofed DOCX file. Archive is missing required 'word/' document structure."
                     )
+        except (PayloadTooLargeError, UnsupportedMediaTypeError):
+            raise
         except zipfile.BadZipFile:
             raise CorruptedFileError("Corrupted DOCX file: unable to read ZIP archive structure.")
         detected_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -230,12 +262,15 @@ def validate_uploaded_file(
             )
         try:
             with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
+                _validate_zip_archive_safety(z)
                 namelist = z.namelist()
                 has_xl = any(name.startswith("xl/") for name in namelist)
                 if not has_xl:
                     raise UnsupportedMediaTypeError(
                         "Spoofed XLSX file. Archive is missing required 'xl/' workbook structure."
                     )
+        except (PayloadTooLargeError, UnsupportedMediaTypeError):
+            raise
         except zipfile.BadZipFile:
             raise CorruptedFileError("Corrupted XLSX file: unable to read ZIP archive structure.")
         detected_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

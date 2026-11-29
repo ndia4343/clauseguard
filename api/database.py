@@ -27,7 +27,7 @@ from sqlalchemy import (
     Index,
     event,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
+from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship, synonym
 from sqlalchemy.engine import Engine
 
 logger = logging.getLogger("clauseguard.database")
@@ -232,6 +232,7 @@ class GovernanceSignoffRecord(Base):
     __tablename__ = "governance_signoffs"
 
     signoff_id = Column(String(64), primary_key=True)
+    id = synonym("signoff_id")
     audit_id = Column(String(64), ForeignKey("audit_records.audit_id", ondelete="CASCADE"), nullable=False, index=True)
     org_id = Column(String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False, index=True)
     user_id = Column(String(64), ForeignKey("users.user_id"), nullable=False)

@@ -11,12 +11,17 @@ Verifies 4 commercial security guardrails:
 import os
 import sys
 import io
+import uuid
 import zipfile
+from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 
 # Ensure workspace root is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from api.database import User, Organization, session_scope, init_db
+from api.auth import create_user_session
 
 from api.security import (
     MAX_FILE_SIZE_BYTES,
@@ -358,19 +363,46 @@ def test_api_audit_construction_null_bytes_rejected():
     assert "null bytes detected" in response.json()["detail"]
 
 
+def _get_test_session(org_id: str, role: str = "commercial_director", user_id: str = None) -> str:
+    init_db()
+    uid = f"{user_id}_{uuid.uuid4().hex[:6]}" if user_id else f"user_{role}_{uuid.uuid4().hex[:6]}"
+    with session_scope() as session:
+        org = session.query(Organization).filter(Organization.org_id == org_id).first()
+        if not org:
+            org = Organization(org_id=org_id, name=f"Org {org_id}", slug=f"{org_id[:20]}_{uuid.uuid4().hex[:6]}".lower(), status="ACTIVE")
+            session.add(org)
+            session.flush()
+
+        usr = session.query(User).filter(User.user_id == uid).first()
+        if not usr:
+            usr = User(
+                user_id=uid,
+                org_id=org_id,
+                email=f"{uid}@test.com",
+                role=role,
+                created_at=datetime.utcnow()
+            )
+            session.add(usr)
+
+    token, _ = create_user_session(uid, org_id, role)
+    return token
+
+
 def test_tenant_document_vault_lifecycle():
     """
     Tests secure document storage in tenant vault:
-    1. Upload valid PDF with X-Tenant-Org-ID -> 200 OK & STORED_IN_SECURE_VAULT.
+    1. Upload valid PDF with authenticated session -> 200 OK & STORED_IN_SECURE_VAULT.
     2. Download file bytes via GET /api/tenant/documents/{doc_id} -> matching bytes.
     3. Cross-tenant access attempt -> 403 Forbidden.
     4. Delete document -> 200 DELETED.
     """
     client = TestClient(app)
-    org_a = "org_security_alpha"
-    org_b = "org_security_beta"
-    headers_a = {"X-Tenant-Org-ID": org_a, "X-Tenant-User-ID": "user_alpha"}
-    headers_b = {"X-Tenant-Org-ID": org_b, "X-Tenant-User-ID": "user_beta"}
+    org_a = f"org_sec_a_{uuid.uuid4().hex[:4]}"
+    org_b = f"org_sec_b_{uuid.uuid4().hex[:4]}"
+    token_a = _get_test_session(org_a, "commercial_director", "user_alpha")
+    token_b = _get_test_session(org_b, "commercial_director", "user_beta")
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
 
     pdf_bytes = make_valid_pdf()
 
@@ -405,7 +437,9 @@ def test_tenant_document_vault_lifecycle():
 def test_tenant_document_vault_spoofed_file_returns_415():
     """Tests POST /api/tenant/documents rejects spoofed files before writing to vault."""
     client = TestClient(app)
-    headers = {"X-Tenant-Org-ID": "org_vault_test", "X-Tenant-User-ID": "user_1"}
+    org_id = f"org_vault_{uuid.uuid4().hex[:4]}"
+    token = _get_test_session(org_id, "commercial_director", "user_1")
+    headers = {"Authorization": f"Bearer {token}"}
     fake_pdf = b"malicious shell script disguised as pdf"
 
     res = client.post(

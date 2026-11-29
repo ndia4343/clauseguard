@@ -831,11 +831,12 @@ export default function ClauseGuardPage() {
       );
       if (res.ok) {
         const data = await res.json();
-        setPlaybookVersion(data.version);
+        const rolledVersion = data.version ?? data.active_version ?? targetVersion;
+        setPlaybookVersion(rolledVersion);
         if (data.thresholds) {
           setPlaybookSettings((prev) => ({ ...prev, ...data.thresholds }));
         }
-        setAuthNotification(`Playbook successfully rolled back to v${data.version}.`);
+        setAuthNotification(`Playbook successfully rolled back to v${rolledVersion}.`);
         setTimeout(() => setAuthNotification(null), 4000);
         setAuditTrail((prev) => [
           {
@@ -844,7 +845,7 @@ export default function ClauseGuardPage() {
             actor_name: authSession.user?.name || "Seat 01 — Commercial Director",
             actor_role: "commercial_director",
             action_type: "PLAYBOOK_EDIT",
-            description: `Rolled back ${selectedProject.contract_standard} Playbook to v${data.version}`,
+            description: `Rolled back ${selectedProject.contract_standard} Playbook to v${rolledVersion}`,
             project_reference: selectedProject.name,
             severity_level: "INFO",
           },

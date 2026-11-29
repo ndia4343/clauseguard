@@ -77,6 +77,8 @@ class TenantContext(BaseModel):
         clean = v.strip()
         if not clean or clean.lower() in ["null", "none", "undefined", "default"]:
             raise ValueError("Invalid org_id. Default or empty organization IDs are rejected.")
+        if ".." in clean:
+            raise ValueError("Path traversal sequence '..' is not allowed in org_id.")
         if any(c in clean for c in " \t\n\r/\\\'\";"):
             raise ValueError("Malformed org_id contains disallowed characters.")
         return clean
@@ -167,6 +169,10 @@ def save_customer_document(
     if not file_bytes:
         raise ValueError("Cannot save empty document file.")
 
+    clean_filename = os.path.basename(filename.strip())
+    if not clean_filename or "\x00" in clean_filename:
+        raise ValueError("Invalid document filename.")
+
     sha256 = hashlib.sha256(file_bytes).hexdigest()
     d_id = doc_id or f"DOC-{uuid.uuid4().hex[:12].upper()}"
 
@@ -175,7 +181,11 @@ def save_customer_document(
         ensure_user_exists(ctx.org_id, ctx.user_id, ctx.user_email or f"{ctx.user_id}@org.com", ctx.user_role or "commercial_director")
 
     # Build tenant-isolated private directory (falls back to /tmp/secure_vault on Vercel)
-    tenant_vault_dir = os.path.join(get_secure_vault_dir(), ctx.org_id)
+    vault_root = os.path.abspath(get_secure_vault_dir())
+    tenant_vault_dir = os.path.abspath(os.path.join(vault_root, ctx.org_id))
+    if not tenant_vault_dir.startswith(vault_root):
+        raise TenantSecurityError("Security violation: tenant vault directory resolves outside secure vault root.")
+
     os.makedirs(tenant_vault_dir, exist_ok=True)
     storage_path = os.path.join(tenant_vault_dir, f"{d_id}_{sha256[:12]}.dat")
 
@@ -236,10 +246,16 @@ def read_customer_document_bytes(context: TenantContext, doc_id: str) -> bytes:
             )
             raise TenantAccessDeniedError(f"Access denied: document {doc_id} belongs to a different organization.")
 
-        if not os.path.exists(any_doc.storage_path):
+        vault_root = os.path.abspath(get_secure_vault_dir())
+        real_path = os.path.abspath(any_doc.storage_path)
+        if not real_path.startswith(vault_root):
+            logger.error("Path traversal attempt blocked: %s outside %s", real_path, vault_root)
+            raise TenantSecurityError(f"Security violation: storage path for {doc_id} is outside vault boundary.")
+
+        if not os.path.exists(real_path):
             raise ResourceNotFoundError(f"Underlying file storage for {doc_id} is missing.")
 
-        with open(any_doc.storage_path, "rb") as f:
+        with open(real_path, "rb") as f:
             return f.read()
 
 
@@ -256,11 +272,17 @@ def delete_customer_document(context: TenantContext, doc_id: str) -> bool:
             logger.warning("Cross-tenant document delete attempt blocked: %s vs %s", ctx.org_id, any_doc.org_id)
             raise TenantAccessDeniedError("Access denied: cannot delete another organization's document.")
 
-        if os.path.exists(any_doc.storage_path):
+        vault_root = os.path.abspath(get_secure_vault_dir())
+        real_path = os.path.abspath(any_doc.storage_path)
+        if not real_path.startswith(vault_root):
+            logger.error("Path traversal attempt on delete: %s outside %s", real_path, vault_root)
+            raise TenantSecurityError(f"Security violation: storage path for {doc_id} is outside vault boundary.")
+
+        if os.path.exists(real_path):
             try:
-                os.remove(any_doc.storage_path)
+                os.remove(real_path)
             except OSError as e:
-                logger.error("Failed to remove vault file %s: %s", any_doc.storage_path, e)
+                logger.error("Failed to remove vault file %s: %s", real_path, e)
 
         session.delete(any_doc)
         return True

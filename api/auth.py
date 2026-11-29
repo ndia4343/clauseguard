@@ -96,20 +96,23 @@ def is_production_mode() -> bool:
     """Detects whether ClauseGuard is running in production (Vercel or explicit ENV)."""
     if os.environ.get("VERCEL"):
         return True
-    env_str = os.environ.get("NODE_ENV", "").lower() or os.environ.get("ENV", "").lower()
-    return env_str in ("production", "prod")
+    for var in ("NODE_ENV", "ENV", "ENVIRONMENT", "APP_ENV", "CLAUSEGUARD_ENV"):
+        val = os.environ.get(var, "").strip().lower()
+        if val in ("production", "prod"):
+            return True
+    return False
 
 
 def get_auth_secret_key() -> str:
     """
     Returns configured AUTH_SECRET_KEY.
-    Fails closed in production if secret key is unset or placeholder.
+    Fails closed in production if secret key is unset, placeholder, or insufficient entropy.
     """
     secret = os.environ.get("AUTH_SECRET_KEY", "").strip()
     if is_production_mode():
-        if not secret or secret.startswith("your_") or secret == DEV_AUTH_SECRET_KEY or len(secret) < 16:
+        if not secret or secret.startswith("your_") or secret == DEV_AUTH_SECRET_KEY or len(secret) < 32:
             raise ProductionAuthConfigurationError(
-                "Production configuration error: AUTH_SECRET_KEY must be set to a secure, high-entropy key."
+                "Production configuration error: AUTH_SECRET_KEY must be set to a secure, high-entropy key (at least 32 characters)."
             )
         return secret
 
@@ -285,11 +288,18 @@ def verify_active_session(token: str) -> AuthenticatedUser:
             raise AuthSecurityError("Session has been revoked.")
         if sess_record.expires_at < datetime.utcnow():
             raise AuthSecurityError("Session record has expired.")
+        if sess_record.user_id != user_id or sess_record.org_id != org_id:
+            raise AuthSecurityError("Session identity mismatch.")
 
         # Resolve authoritative user record
         user = session.query(User).filter(User.user_id == user_id, User.org_id == org_id).first()
         if not user:
             raise AuthSecurityError("Associated user record not found or inaccessible.")
+
+        # Verify tenant organization is active
+        org = session.query(Organization).filter(Organization.org_id == org_id).first()
+        if not org or org.status != "ACTIVE":
+            raise AuthSecurityError("Associated organization is inactive or disabled.")
 
         return AuthenticatedUser(
             user_id=user.user_id,

@@ -17,6 +17,7 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import pytest
+from datetime import datetime
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -30,8 +31,11 @@ from api.database import (
     AuditRecord,
     AuditFindingRecord,
     GovernanceSignoffRecord,
-    Document
+    Document,
+    User,
+    Organization,
 )
+from api.auth import create_user_session
 from api.repository import (
     TenantContext,
     TenantSecurityError,
@@ -60,6 +64,31 @@ def client():
 def setup_test_db():
     """Ensure database schema is created before tests run."""
     init_db()
+
+
+def create_test_session(org_id: str, role: str = "commercial_director", user_id: str = None):
+    """Creates organization, user, and active session token."""
+    uid = f"{user_id}_{uuid.uuid4().hex[:6]}" if user_id else f"user_{role}_{uuid.uuid4().hex[:6]}"
+    with session_scope() as session:
+        org = session.query(Organization).filter(Organization.org_id == org_id).first()
+        if not org:
+            org = Organization(org_id=org_id, name=f"Org {org_id}", slug=f"{org_id[:20]}_{uuid.uuid4().hex[:6]}".lower(), status="ACTIVE")
+            session.add(org)
+            session.flush()
+
+        usr = session.query(User).filter(User.user_id == uid).first()
+        if not usr:
+            usr = User(
+                user_id=uid,
+                org_id=org_id,
+                email=f"{uid}@test.com",
+                role=role,
+                created_at=datetime.utcnow()
+            )
+            session.add(usr)
+
+    token, _ = create_user_session(uid, org_id, role)
+    return uid, token
 
 
 # ==============================================================================
@@ -429,25 +458,23 @@ def test_concurrent_governance_signoffs():
 def test_fastapi_tenant_endpoints_security(client):
     """
     Tests FastAPI endpoints:
-    - 401 Unauthorized when X-Tenant-Org-ID is missing.
-    - 400 Bad Request when X-Tenant-Org-ID is malformed.
-    - Automatic persistence when X-Tenant-Org-ID is provided to /api/audit/construction.
+    - 401 Unauthorized when session is missing, even with client X-Tenant-* headers.
+    - Real signed session via create_user_session establishes authoritative TenantContext.
+    - Automatic persistence when authenticated with /api/audit/construction.
+    - Cross-tenant isolation blocks unauthorized access with 403 Forbidden.
     """
-    # 1. Accessing tenant audits without header returns 401
+    # 1. Accessing tenant audits without session returns 401
     res = client.get("/api/tenant/audits")
     assert res.status_code == 401
 
-    # 2. Accessing tenant audits with malformed header returns 400
+    # 2. Accessing tenant audits with client-supplied header but no session returns 401 (unconditional rejection)
     res = client.get("/api/tenant/audits", headers={"X-Tenant-Org-ID": "bad' OR 1=1"})
-    assert res.status_code == 400
+    assert res.status_code == 401
 
-    # 3. Running construction audit with tenant header automatically persists the audit
+    # 3. Create authentic signed session for Tenant A
     org_id = f"ORG-AUTO-PERSIST-{uuid.uuid4().hex[:4].upper()}"
-    headers = {
-        "X-Tenant-Org-ID": org_id,
-        "X-Tenant-User-ID": "SEAT-DIR-01",
-        "X-Tenant-User-Role": "commercial_director"
-    }
+    uid_a, token_a = create_test_session(org_id, role="commercial_director", user_id="SEAT-DIR-01")
+    auth_headers_a = {"Authorization": f"Bearer {token_a}"}
 
     doc_text = """
     ARTICLE 4: PAYMENT TERMS
@@ -465,14 +492,14 @@ def test_fastapi_tenant_endpoints_security(client):
             "contract_standard": "Bespoke",
             "project_reference": "Auto Persist Tower"
         },
-        headers=headers
+        headers=auth_headers_a
     )
 
     assert res.status_code == 200
     audit_id = res.json()["audit_id"]
 
     # 4. Fetch the automatically persisted audit via the tenant endpoint
-    res_get = client.get(f"/api/tenant/audits/{audit_id}", headers=headers)
+    res_get = client.get(f"/api/tenant/audits/{audit_id}", headers=auth_headers_a)
     assert res_get.status_code == 200
     saved_data = res_get.json()
     assert saved_data["audit_id"] == audit_id
@@ -480,8 +507,11 @@ def test_fastapi_tenant_endpoints_security(client):
     assert len(saved_data["findings"]) >= 2
 
     # 5. Cross-tenant attempt via HTTP: Foreign org receives 403 Forbidden
-    foreign_headers = {"X-Tenant-Org-ID": "ORG-FOREIGN-HACKER"}
-    res_hack = client.get(f"/api/tenant/audits/{audit_id}", headers=foreign_headers)
+    org_foreign = f"ORG-FOREIGN-HACKER-{uuid.uuid4().hex[:4].upper()}"
+    uid_b, token_b = create_test_session(org_foreign, role="commercial_director")
+    auth_headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    res_hack = client.get(f"/api/tenant/audits/{audit_id}", headers=auth_headers_b)
     assert res_hack.status_code == 403
     assert "belongs to a different organization" in res_hack.json()["detail"]
 

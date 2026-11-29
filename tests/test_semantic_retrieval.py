@@ -33,6 +33,7 @@ from api.retrieval import (
     RetrievalResult,
     normalize_vector,
     chunk_contract_document,
+    FAISS_AVAILABLE,
     FAISSRetrievalIndex,
     NumPyCosineIndex,
     create_retrieval_index,
@@ -124,6 +125,9 @@ def test_faiss_vs_numpy_score_parity_and_order():
     Asserts both identical ranked order AND matching cosine similarity scores
     within 1e-5 tolerance between FAISSRetrievalIndex (IndexFlatIP) and NumPyCosineIndex.
     """
+    if not FAISS_AVAILABLE:
+        pytest.skip("FAISS is unavailable in this environment; skipping FAISS-only parity test.")
+
     np.random.seed(101)
     dim = 768
     num_clauses = 25
