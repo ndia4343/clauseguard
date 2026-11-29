@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { ClauseGuardLogo } from "@/components/ClauseGuardLogo";
 import { RiskMatrix3x3 } from "@/components/RiskMatrix3x3";
 import { ClauseAuditFeed } from "@/components/ClauseAuditFeed";
@@ -54,6 +54,129 @@ function formatComplianceStatus(score: number): string {
 export default function ClauseGuardPage() {
   // Active User Role (RBAC)
   const [activeRole, setActiveRole] = useState<UserRole>("commercial_director");
+
+  // Authenticated Session State (Stage 5 Server-Side RBAC & Gated Demo Mode)
+  const [authSession, setAuthSession] = useState<{
+    isAuthenticated: boolean;
+    isDemoAuth: boolean;
+    user: {
+      user_id: string;
+      org_id: string;
+      role: UserRole;
+      name: string;
+      email: string;
+    } | null;
+    error: string | null;
+  }>({
+    isAuthenticated: false,
+    isDemoAuth: false,
+    user: null,
+    error: null,
+  });
+  const [authNotification, setAuthNotification] = useState<string | null>(null);
+  const [playbookVersion, setPlaybookVersion] = useState<number>(1);
+
+  // Probe server session or initiate gated demo login on load
+  useEffect(() => {
+    let isMounted = true;
+    async function verifyOrInitSession() {
+      try {
+        const meRes = await fetch("/api/auth/me", { credentials: "include" });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (isMounted) {
+            setAuthSession({
+              isAuthenticated: true,
+              isDemoAuth: true,
+              user: meData,
+              error: null,
+            });
+            if (meData.role) setActiveRole(meData.role as UserRole);
+          }
+          return;
+        }
+
+        const demoRes = await fetch("/api/auth/demo-login", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ demo_account_id: "demo_director" }),
+        });
+        if (demoRes.ok) {
+          const demoData = await demoRes.json();
+          if (isMounted) {
+            setAuthSession({
+              isAuthenticated: true,
+              isDemoAuth: true,
+              user: demoData,
+              error: null,
+            });
+            setActiveRole("commercial_director");
+          }
+        } else {
+          const errData = await demoRes.json().catch(() => ({}));
+          if (isMounted) {
+            setAuthSession({
+              isAuthenticated: false,
+              isDemoAuth: false,
+              user: null,
+              error: errData.detail || "Production IdP session required. Demo auth is disabled.",
+            });
+          }
+        }
+      } catch {
+        if (isMounted) {
+          setAuthSession({
+            isAuthenticated: false,
+            isDemoAuth: false,
+            user: null,
+            error: "Authentication service offline or unreachable.",
+          });
+        }
+      }
+    }
+    verifyOrInitSession();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Server-verified role switching via gated demo endpoint
+  const handleRoleSwitch = async (targetRole: UserRole) => {
+    const roleAccountMap: Record<UserRole, string> = {
+      commercial_director: "demo_director",
+      quantity_surveyor: "demo_qs",
+      site_project_manager: "demo_pm",
+    };
+    const demoId = roleAccountMap[targetRole];
+    try {
+      const res = await fetch("/api/auth/demo-login", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ demo_account_id: demoId }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setActiveRole(targetRole);
+        setAuthSession({
+          isAuthenticated: true,
+          isDemoAuth: true,
+          user: data,
+          error: null,
+        });
+        setAuthNotification(`Signed session active: ${data.name} [${data.role}]`);
+        setTimeout(() => setAuthNotification(null), 4000);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setAuthNotification(`Role switch rejected (${res.status}): ${err.detail || "Demo auth disabled in production."}`);
+        setTimeout(() => setAuthNotification(null), 6000);
+      }
+    } catch (e: any) {
+      setAuthNotification(`Role switch error: ${e.message}`);
+      setTimeout(() => setAuthNotification(null), 5000);
+    }
+  };
 
   // Global Workspace State
   const [activeModule, setActiveModule] = useState<WorkflowModule>("subcontract_tender");
@@ -218,13 +341,17 @@ export default function ClauseGuardPage() {
 
   // Maker-Checker: Authorize & Sign Off (Director Only)
   const handleDirectorSignOff = (findingId: string) => {
-    if (!isDirector) return;
+    if (!isDirector) {
+      setAuthNotification("Unauthorized (403): Only Commercial Directors can approve findings.");
+      setTimeout(() => setAuthNotification(null), 5000);
+      return;
+    }
 
     const logSignOff = (title: string) => {
       const entry: GovernanceAuditEntry = {
         id: `gov-${Date.now()}`,
         timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
-        actor_name: "Seat 01 — Commercial Director",
+        actor_name: authSession.user?.name || "Seat 01 — Commercial Director",
         actor_role: "commercial_director",
         action_type: "DIRECTOR_SIGN_OFF",
         description: `Authorized & signed off Critical Risk exception: ${title}`,
@@ -233,6 +360,35 @@ export default function ClauseGuardPage() {
       };
       setAuditTrail((prev) => [entry, ...prev]);
     };
+
+    const currentAudit = getCurrentAuditData();
+    const auditId = currentAudit?.audit_id;
+
+    if (auditId && !auditId.startsWith("SAMPLE-")) {
+      fetch(`/api/tenant/audits/${auditId}/signoff`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          verdict: "APPROVED",
+          notes: `Commercial Director signed off finding ${findingId}`,
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            setAuthNotification(`Sign-off blocked (${res.status}): ${err.detail || "Maker cannot approve own audit."}`);
+            setTimeout(() => setAuthNotification(null), 6000);
+          } else {
+            setAuthNotification(`Sign-off persisted to server governance ledger for audit ${auditId}.`);
+            setTimeout(() => setAuthNotification(null), 4000);
+          }
+        })
+        .catch((e) => {
+          setAuthNotification(`Sign-off sync failed: ${e.message}`);
+          setTimeout(() => setAuthNotification(null), 5000);
+        });
+    }
 
     if (activeModule === "subcontract_tender") {
       setSubcontractAudit((prev) => {
@@ -523,6 +679,7 @@ export default function ClauseGuardPage() {
       if (activeModule === "pay_application") {
         const res = await fetch("/api/audit/pay-app", {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             project_name: selectedProject.name,
@@ -548,6 +705,7 @@ export default function ClauseGuardPage() {
       } else {
         const res = await fetch("/api/audit/construction", {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             doc_type: activeModule,
@@ -606,14 +764,45 @@ export default function ClauseGuardPage() {
     reader.readAsText(file);
   };
 
-  const handleSavePlaybook = (newSettings: PlaybookSettings) => {
-    if (!isDirector) return;
+  const handleSavePlaybook = async (newSettings: PlaybookSettings) => {
+    if (!isDirector) {
+      setAuthNotification("Unauthorized (403): Playbook edits restricted to Commercial Director.");
+      setTimeout(() => setAuthNotification(null), 5000);
+      return;
+    }
     setPlaybookSettings(newSettings);
+
+    try {
+      const res = await fetch("/api/construction/playbooks", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contract_standard: selectedProject.contract_standard,
+          thresholds: newSettings,
+          change_summary: `Director adjusted ${selectedProject.contract_standard} thresholds (LD Cap: ${newSettings.max_liquidated_damages_cap_pct}%, OH: ${newSettings.standard_overhead_markup_pct}%)`,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPlaybookVersion(data.version || 1);
+        setAuthNotification(`Playbook v${data.version || 1} persisted to server governance ledger.`);
+        setTimeout(() => setAuthNotification(null), 4000);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setAuthNotification(`Playbook update blocked (${res.status}): ${err.detail || "Forbidden"}`);
+        setTimeout(() => setAuthNotification(null), 6000);
+      }
+    } catch (e: any) {
+      setAuthNotification(`Playbook server sync failed: ${e.message}`);
+      setTimeout(() => setAuthNotification(null), 5000);
+    }
+
     setAuditTrail((prev) => [
       {
         id: `gov-${Date.now()}`,
         timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
-        actor_name: "Seat 01 — Commercial Director",
+        actor_name: authSession.user?.name || "Seat 01 — Commercial Director",
         actor_role: "commercial_director",
         action_type: "PLAYBOOK_EDIT",
         description: `Updated Company Playbook thresholds (LD Cap: ${newSettings.max_liquidated_damages_cap_pct}%, OH: ${newSettings.standard_overhead_markup_pct}%)`,
@@ -623,6 +812,54 @@ export default function ClauseGuardPage() {
       ...prev,
     ]);
     handleExecuteAudit();
+  };
+
+  const handleRollbackPlaybook = async (targetVersion: number) => {
+    if (!isDirector) {
+      setAuthNotification("Unauthorized (403): Playbook rollback restricted to Commercial Director.");
+      setTimeout(() => setAuthNotification(null), 5000);
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/construction/playbooks/${selectedProject.contract_standard}/rollback/${targetVersion}`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setPlaybookVersion(data.version);
+        if (data.thresholds) {
+          setPlaybookSettings((prev) => ({ ...prev, ...data.thresholds }));
+        }
+        setAuthNotification(`Playbook successfully rolled back to v${data.version}.`);
+        setTimeout(() => setAuthNotification(null), 4000);
+        setAuditTrail((prev) => [
+          {
+            id: `gov-${Date.now()}`,
+            timestamp: new Date().toISOString().replace("T", " ").slice(0, 19),
+            actor_name: authSession.user?.name || "Seat 01 — Commercial Director",
+            actor_role: "commercial_director",
+            action_type: "PLAYBOOK_EDIT",
+            description: `Rolled back ${selectedProject.contract_standard} Playbook to v${data.version}`,
+            project_reference: selectedProject.name,
+            severity_level: "INFO",
+          },
+          ...prev,
+        ]);
+        handleExecuteAudit();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setAuthNotification(`Rollback blocked (${res.status}): ${err.detail || "Forbidden"}`);
+        setTimeout(() => setAuthNotification(null), 6000);
+      }
+    } catch (e: any) {
+      setAuthNotification(`Rollback failed: ${e.message}`);
+      setTimeout(() => setAuthNotification(null), 5000);
+    }
   };
 
   // Team drawer operations
@@ -747,6 +984,25 @@ export default function ClauseGuardPage() {
 
           {/* Right: Controls & RBAC Actions */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Server-Side Session / Demo Auth Badge */}
+            {authSession.isAuthenticated && authSession.isDemoAuth ? (
+              <div
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/80 border border-amber-500/70 text-amber-300 text-xs font-mono font-bold shadow-sm"
+                title="Demo Auth Mode: Server-signed HMAC session active via secure cookie. In production, enterprise IdP / SSO (e.g. Clerk / Auth0) provides authenticated identity."
+              >
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                <span>DEMO AUTH MODE</span>
+              </div>
+            ) : (
+              <div
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#282A2D] border border-[#3A3D40] text-[#A09D98] text-xs font-mono"
+                title="Production IdP / SSO authentication required. Gated demo auth disabled."
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-stone-500" />
+                <span className="text-[10px] uppercase font-semibold">IdP Required</span>
+              </div>
+            )}
+
             {/* Active Role Selector Pill */}
             <div className="flex items-center gap-1.5 bg-[#282A2D] border border-[#3A3D40] rounded-md px-2 py-1 text-xs">
               <span className="text-[10px] font-mono uppercase text-[#DFB13B] font-semibold shrink-0">
@@ -754,7 +1010,7 @@ export default function ClauseGuardPage() {
               </span>
               <select
                 value={activeRole}
-                onChange={(e) => setActiveRole(e.target.value as UserRole)}
+                onChange={(e) => handleRoleSwitch(e.target.value as UserRole)}
                 className="bg-transparent font-bold text-[#F7F5F2] focus:outline-none cursor-pointer pr-1 max-w-[175px] truncate"
                 title="Switch role to test live permission boundaries"
               >
@@ -846,6 +1102,20 @@ export default function ClauseGuardPage() {
           </div>
         </div>
       </header>
+
+      {/* Real-time Governance / Auth Notice Banner */}
+      {authNotification && (
+        <div className="bg-amber-950/90 border-b border-amber-600 px-4 py-2 text-xs font-mono text-amber-200 flex items-center justify-between shadow-sm animate-fade-in">
+          <span className="font-semibold">{authNotification}</span>
+          <button
+            type="button"
+            onClick={() => setAuthNotification(null)}
+            className="text-amber-300 hover:text-white font-bold ml-2 text-sm leading-none"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Main Container */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto p-3.5 sm:p-5 space-y-3.5">
@@ -1143,6 +1413,7 @@ export default function ClauseGuardPage() {
                 isAuditCleared ? 0 : pendingDirectorItems.length
               }
               isCleared={isAuditCleared}
+              auditId={currentAuditData.audit_id}
             />
           </div>
         </div>
@@ -1170,6 +1441,8 @@ export default function ClauseGuardPage() {
         currentSettings={playbookSettings}
         onSaveSettings={handleSavePlaybook}
         activeRole={activeRole}
+        playbookVersion={playbookVersion}
+        onRollbackVersion={handleRollbackPlaybook}
       />
 
       <ExecutiveExportModal

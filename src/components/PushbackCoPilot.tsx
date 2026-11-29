@@ -30,6 +30,7 @@ interface PushbackCoPilotProps {
   activeRole?: UserRole;
   pendingDirectorSignOffCount?: number;
   isCleared?: boolean;
+  auditId?: string;
 }
 
 function cleanAmendmentLanguage(redlineText?: string): string {
@@ -66,6 +67,7 @@ export function PushbackCoPilot({
   activeRole = "commercial_director",
   pendingDirectorSignOffCount,
   isCleared = false,
+  auditId,
 }: PushbackCoPilotProps) {
   const [recipient, setRecipient] = useState<string>(
     initialDraft?.recipient || "Commercial Director — Main Contractor"
@@ -192,8 +194,11 @@ export function PushbackCoPilot({
     try {
       const response = await fetch("/api/send-brief", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          audit_id: auditId || undefined,
+          project_name: projectName,
           recipient_email: recipient.includes("@") ? recipient : "commercial@apexconstructors.com",
           subject: subject,
           executive_summary: bodyText.slice(0, 300),
@@ -208,14 +213,20 @@ export function PushbackCoPilot({
 
       if (response.ok) {
         setDispatchStatus("Transmittal dispatched successfully.");
+      } else if (response.status === 403) {
+        const err = await response.json().catch(() => ({}));
+        setDispatchStatus(`BLOCKED (403): ${err.detail || "Unresolved findings require independent Commercial Director sign-off."}`);
+      } else if (response.status === 401) {
+        setDispatchStatus("UNAUTHENTICATED (401): Please sign in with a verified session to dispatch transmittals.");
       } else {
-        setDispatchStatus("Transmittal generated & logged in governance audit record.");
+        const err = await response.json().catch(() => ({}));
+        setDispatchStatus(`Dispatch error (${response.status}): ${err.detail || "Transmittal failed."}`);
       }
     } catch {
-      setDispatchStatus("Transmittal ready for formal transmission.");
+      setDispatchStatus("Transmittal failed to dispatch (network error).");
     } finally {
       setIsSending(false);
-      setTimeout(() => setDispatchStatus(null), 5000);
+      setTimeout(() => setDispatchStatus(null), 7000);
     }
   };
 

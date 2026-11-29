@@ -491,8 +491,8 @@ def test_gemini_model_configuration_and_fallbacks():
         os.environ["GEMINI_MODEL"] = "models/gemini-3.8-flash"
         assert get_gemini_model() == "gemini-3.8-flash"
 
-        # Deprecated or unknown model falls back safely
-        os.environ["GEMINI_MODEL"] = "gemini-1.5-flash"
+        # Unsupported or retired model falls back safely
+        os.environ["GEMINI_MODEL"] = "deprecated-retired-model"
         assert get_gemini_model() == "gemini-3.5-flash-lite"
 
         os.environ["GEMINI_MODEL"] = "some-random-unknown-model"

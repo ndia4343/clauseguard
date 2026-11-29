@@ -27,6 +27,8 @@ from api.database import (
     AuditRecord,
     AuditFindingRecord,
     GovernanceSignoffRecord,
+    GovernanceAuditTrailRecord,
+    CompanyPlaybookRecord,
     SECURE_VAULT_DIR,
     get_secure_vault_dir,
 )
@@ -508,6 +510,22 @@ def submit_governance_signoff(
             logger.warning("Cross-tenant signoff blocked: %s vs %s", ctx.org_id, audit.org_id)
             raise TenantAccessDeniedError("Access denied: cannot sign off an audit from another organization.")
 
+        # 1. Critical & High findings role enforcement
+        critical_or_high_findings = [
+            f for f in audit.findings if f.severity in ("CRITICAL", "HIGH")
+        ]
+        if critical_or_high_findings and verdict.upper() == "APPROVED":
+            if ctx.user_role != "commercial_director":
+                raise TenantAccessDeniedError(
+                    f"Permission denied: Only Commercial Directors can approve audits with Critical or High risk findings. Current role: '{ctx.user_role}'."
+                )
+
+        # 2. Maker-Checker enforcement: Maker cannot approve their own submission
+        if audit.created_by_user_id and audit.created_by_user_id == ctx.user_id and verdict.upper() == "APPROVED":
+            raise TenantAccessDeniedError(
+                "Maker-Checker violation: The creator/maker of this audit cannot approve their own action. Independent Commercial Director review is required."
+            )
+
         signoff_id = f"SIGNOFF-{uuid.uuid4().hex[:8].upper()}"
         signoff = GovernanceSignoffRecord(
             signoff_id=signoff_id,
@@ -521,6 +539,19 @@ def submit_governance_signoff(
         )
         session.add(signoff)
         session.flush()
+
+        # 3. Log event in immutable governance audit trail
+        log_rec = GovernanceAuditTrailRecord(
+            event_id=f"evt_{uuid.uuid4().hex}",
+            org_id=ctx.org_id,
+            audit_id=audit_id,
+            actor_id=ctx.user_id,
+            actor_role=ctx.user_role or "commercial_director",
+            action="DIRECTOR_SIGN_OFF",
+            details_json=json.dumps({"verdict": verdict.upper(), "notes": notes}),
+            timestamp=datetime.utcnow()
+        )
+        session.add(log_rec)
 
         return {
             "signoff_id": signoff.signoff_id,

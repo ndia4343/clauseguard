@@ -16,6 +16,30 @@ from typing import List, Optional, Dict, Any, Tuple
 
 logger = logging.getLogger("clauseguard.security")
 
+
+def load_local_env_files():
+    """Safely loads non-production local variables from .env.local or .env if present on disk."""
+    if os.environ.get("VERCEL"):
+        return
+    for fname in [".env.local", ".env"]:
+        p = os.path.join(os.getcwd(), fname)
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line and not line.startswith("#") and "=" in line:
+                            k, v = line.split("=", 1)
+                            k = k.strip()
+                            v = v.strip().strip("'\"")
+                            if k and k not in os.environ:
+                                os.environ[k] = v
+            except Exception:
+                pass
+
+
+load_local_env_files()
+
 # ==============================================================================
 # CONFIGURATION & SECRET HYGIENE
 # ==============================================================================

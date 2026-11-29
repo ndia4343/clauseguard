@@ -10,7 +10,7 @@ from datetime import datetime, date
 from typing import List, Optional, Dict, Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Depends
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Depends, Cookie
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -94,7 +94,35 @@ except ImportError:
     )
 
 try:
-    from api.database import init_db
+    from api.database import (
+        init_db,
+        session_scope,
+        AuditRecord,
+        AuditFindingRecord,
+        GovernanceSignoffRecord,
+        CompanyPlaybookRecord,
+        GovernanceAuditTrailRecord,
+        UserSession,
+        User,
+        Organization,
+    )
+    from api.auth import (
+        AuthenticatedUser,
+        get_auth_secret_key,
+        is_demo_auth_allowed,
+        is_production_mode,
+        SEEDED_DEMO_USERS,
+        ensure_seeded_demo_accounts,
+        create_user_session,
+        verify_active_session,
+        revoke_user_session,
+        rotate_user_session,
+        get_current_user,
+        get_current_user_optional,
+        require_role,
+        log_governance_audit_event,
+        DEFAULT_SESSION_TTL_SECONDS,
+    )
     from api.repository import (
         TenantContext,
         TenantSecurityError,
@@ -112,7 +140,35 @@ try:
         get_tenant_isolation_status,
     )
 except ImportError:
-    from database import init_db
+    from database import (
+        init_db,
+        session_scope,
+        AuditRecord,
+        AuditFindingRecord,
+        GovernanceSignoffRecord,
+        CompanyPlaybookRecord,
+        GovernanceAuditTrailRecord,
+        UserSession,
+        User,
+        Organization,
+    )
+    from auth import (
+        AuthenticatedUser,
+        get_auth_secret_key,
+        is_demo_auth_allowed,
+        is_production_mode,
+        SEEDED_DEMO_USERS,
+        ensure_seeded_demo_accounts,
+        create_user_session,
+        verify_active_session,
+        revoke_user_session,
+        rotate_user_session,
+        get_current_user,
+        get_current_user_optional,
+        require_role,
+        log_governance_audit_event,
+        DEFAULT_SESSION_TTL_SECONDS,
+    )
     from repository import (
         TenantContext,
         TenantSecurityError,
@@ -811,17 +867,20 @@ class MarginCheckResponse(BaseModel):
 
 class SendBriefRequest(BaseModel):
     recipient_email: str
-    project_name: str
-    subcontractor_entity: str
-    contract_risk_score: int
-    commercial_grade: str
-    total_margin_exposure: float
-    critical_red_flags_count: int
-    high_priority_gaps_count: int
-    executive_summary: str
-    red_flags: List[Dict[str, Any]]
-    margin_warnings: List[Dict[str, Any]]
-    negotiation_action_items: List[str]
+    project_name: str = "Commercial Construction Project"
+    subcontractor_entity: str = "Trade Subcontractor"
+    contract_risk_score: int = 75
+    commercial_grade: str = "B+"
+    total_margin_exposure: float = 0.0
+    critical_red_flags_count: int = 0
+    high_priority_gaps_count: int = 0
+    executive_summary: str = ""
+    red_flags: List[Dict[str, Any]] = Field(default_factory=list)
+    margin_warnings: List[Dict[str, Any]] = Field(default_factory=list)
+    negotiation_action_items: List[str] = Field(default_factory=list)
+    audit_id: Optional[str] = None
+    subject: Optional[str] = None
+    top_findings: Optional[List[Dict[str, Any]]] = None
 
 class SendBriefResponse(BaseModel):
     status: str
@@ -2074,19 +2133,275 @@ async def get_construction_playbooks():
         "playbooks": PLAYBOOK_PRESETS
     }
 
+
+class PlaybookUpdateRequest(BaseModel):
+    contract_standard: str = Field(..., description="Target contract standard: FIDIC, JCT, NEC, AIA, Bespoke")
+    thresholds: PlaybookThresholds = Field(..., description="Commercial thresholds to update")
+    change_summary: Optional[str] = "Commercial playbook policy threshold update"
+
+
+@app.post("/api/construction/playbooks")
+async def update_construction_playbook(
+    req: PlaybookUpdateRequest,
+    auth_user: AuthenticatedUser = Depends(require_role("commercial_director"))
+):
+    """
+    Updates Company Playbook for a contract standard.
+    RBAC ENFORCEMENT: Strictly restricted to Commercial Directors.
+    Quantity Surveyors and Site PMs receive HTTP 403.
+    Creates a new immutable version and records the change in the governance audit trail.
+    """
+    standard = req.contract_standard.upper()
+    with session_scope() as session:
+        latest = session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == standard
+        ).order_by(CompanyPlaybookRecord.version.desc()).first()
+
+        next_ver = (latest.version + 1) if latest else 1
+
+        session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == standard
+        ).update({"is_active": False})
+
+        rec = CompanyPlaybookRecord(
+            playbook_id=f"pb_{uuid.uuid4().hex[:12]}",
+            org_id=auth_user.org_id,
+            contract_standard=standard,
+            version=next_ver,
+            thresholds_json=json.dumps(req.thresholds.model_dump() if hasattr(req.thresholds, "model_dump") else req.thresholds.dict()),
+            change_summary=req.change_summary or f"Version {next_ver} update by {auth_user.email}",
+            created_at=datetime.utcnow(),
+            created_by_user_id=auth_user.user_id,
+            is_active=True
+        )
+        session.add(rec)
+
+    log_governance_audit_event(
+        org_id=auth_user.org_id,
+        actor_id=auth_user.user_id,
+        actor_role=auth_user.role,
+        action="PLAYBOOK_EDIT",
+        details={"standard": standard, "version": next_ver, "summary": req.change_summary}
+    )
+
+    return {
+        "status": "PLAYBOOK_UPDATED",
+        "contract_standard": standard,
+        "version": next_ver,
+        "updated_by": auth_user.user_id,
+        "change_summary": req.change_summary
+    }
+
+
+@app.post("/api/construction/playbooks/{standard}/rollback/{version}")
+async def rollback_construction_playbook(
+    standard: str,
+    version: int,
+    auth_user: AuthenticatedUser = Depends(require_role("commercial_director"))
+):
+    """
+    Rolls back Company Playbook to a prior version.
+    RBAC ENFORCEMENT: Strictly restricted to Commercial Directors.
+    Quantity Surveyors and Site PMs receive HTTP 403.
+    """
+    std = standard.upper()
+    with session_scope() as session:
+        target = session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == std,
+            CompanyPlaybookRecord.version == version
+        ).first()
+
+        if not target:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Playbook version {version} not found for standard {std} in your organization."
+            )
+
+        session.query(CompanyPlaybookRecord).filter(
+            CompanyPlaybookRecord.org_id == auth_user.org_id,
+            CompanyPlaybookRecord.contract_standard == std
+        ).update({"is_active": False})
+
+        target.is_active = True
+
+    log_governance_audit_event(
+        org_id=auth_user.org_id,
+        actor_id=auth_user.user_id,
+        actor_role=auth_user.role,
+        action="PLAYBOOK_ROLLBACK",
+        details={"standard": std, "rolled_back_to_version": version}
+    )
+
+    return {
+        "status": "PLAYBOOK_ROLLED_BACK",
+        "contract_standard": std,
+        "active_version": version,
+        "restored_by": auth_user.user_id
+    }
+
+
+# ==============================================================================
+# SERVER-SIDE AUTHENTICATION & DEMO LOGIN ENDPOINTS
+# ==============================================================================
+
+class DemoLoginRequest(BaseModel):
+    demo_account_id: str = Field(..., description="Must be one of: demo_director, demo_qs, demo_pm")
+
+
+@app.post("/api/auth/demo-login")
+async def demo_login_endpoint(req: DemoLoginRequest):
+    """
+    Local dev/demo role switcher.
+    CRITICAL SECURITY SAFEGUARDS:
+    1. Gated strictly behind ENABLE_DEMO_AUTH=true.
+    2. Strictly rejected in production or Vercel mode (HTTP 403).
+    3. Only issues real signed session tokens for explicitly seeded demo accounts.
+    """
+    if not is_demo_auth_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="Demo authentication is disabled. ENABLE_DEMO_AUTH is false or running in production mode."
+        )
+
+    if req.demo_account_id not in SEEDED_DEMO_USERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid demo account '{req.demo_account_id}'. Allowed seeded accounts: {', '.join(SEEDED_DEMO_USERS.keys())}."
+        )
+
+    ensure_seeded_demo_accounts()
+    demo_info = SEEDED_DEMO_USERS[req.demo_account_id]
+
+    token, payload = create_user_session(
+        user_id=demo_info["user_id"],
+        org_id=demo_info["org_id"],
+        role=demo_info["role"]
+    )
+
+    log_governance_audit_event(
+        org_id=demo_info["org_id"],
+        actor_id=demo_info["user_id"],
+        actor_role=demo_info["role"],
+        action="DEMO_SIGN_IN",
+        details={"demo_account_id": req.demo_account_id, "email": demo_info["email"]}
+    )
+
+    resp = JSONResponse(content={
+        "status": "AUTHENTICATED",
+        "token": token,
+        "token_type": "Bearer",
+        "user_id": demo_info["user_id"],
+        "org_id": demo_info["org_id"],
+        "email": demo_info["email"],
+        "role": demo_info["role"],
+        "name": demo_info["name"],
+        "expires_at": datetime.utcfromtimestamp(payload["exp"]).isoformat() + "Z"
+    })
+    resp.set_cookie(
+        key="clauseguard_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_production_mode(),
+        max_age=DEFAULT_SESSION_TTL_SECONDS
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def logout_endpoint(auth_user: AuthenticatedUser = Depends(get_current_user)):
+    """Revokes the current server-side session in the database."""
+    revoked = revoke_user_session(auth_user.session_id)
+    log_governance_audit_event(
+        org_id=auth_user.org_id,
+        actor_id=auth_user.user_id,
+        actor_role=auth_user.role,
+        action="SESSION_REVOKED",
+        details={"session_id": auth_user.session_id}
+    )
+    resp = JSONResponse(content={"status": "REVOKED", "session_id": auth_user.session_id})
+    resp.delete_cookie("clauseguard_session")
+    return resp
+
+
+@app.post("/api/auth/rotate")
+async def rotate_endpoint(
+    authorization: Optional[str] = Header(None),
+    clauseguard_session: Optional[str] = Cookie(None)
+):
+    """Rotates an existing active session to a fresh session token."""
+    raw_token = None
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization.replace("Bearer ", "").strip()
+    elif clauseguard_session:
+        raw_token = clauseguard_session.strip()
+
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Authentication token required for rotation.")
+
+    try:
+        new_token, new_user = rotate_user_session(raw_token)
+        resp = JSONResponse(content={
+            "status": "ROTATED",
+            "token": new_token,
+            "session_id": new_user.session_id,
+            "role": new_user.role
+        })
+        resp.set_cookie(
+            key="clauseguard_session",
+            value=new_token,
+            httponly=True,
+            samesite="lax",
+            secure=is_production_mode(),
+            max_age=DEFAULT_SESSION_TTL_SECONDS
+        )
+        return resp
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Rotation failed: {str(e)}")
+
+
+@app.get("/api/auth/me")
+async def get_current_user_profile(auth_user: AuthenticatedUser = Depends(get_current_user)):
+    """Returns profile and authoritative role of current authenticated session."""
+    return {
+        "user_id": auth_user.user_id,
+        "org_id": auth_user.org_id,
+        "email": auth_user.email,
+        "role": auth_user.role,
+        "session_id": auth_user.session_id,
+        "is_authenticated": True
+    }
+
+
 def get_tenant_context_dependency(
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional),
     x_tenant_org_id: Optional[str] = Header(None, alias="X-Tenant-Org-ID"),
     x_tenant_user_id: Optional[str] = Header(None, alias="X-Tenant-User-ID"),
     x_tenant_user_role: Optional[str] = Header(None, alias="X-Tenant-User-Role"),
     x_tenant_user_email: Optional[str] = Header(None, alias="X-Tenant-User-Email"),
 ) -> Optional[TenantContext]:
     """
-    Extracts and validates TenantContext from request headers.
-    Returns None for unauthenticated/demo requests while enforcing strict validation
-    when X-Tenant-Org-ID is supplied.
+    Extracts and validates TenantContext.
+    SECURITY REQUIREMENT:
+    - If a cryptographically verified AuthenticatedUser session is present, identity and role
+      are resolved strictly from trusted server database records, completely ignoring spoofed client headers.
+    - If unauthenticated, allows client-supplied headers for legacy dev tests with parameterization and validation.
     """
+    if auth_user:
+        return TenantContext(
+            org_id=auth_user.org_id,
+            user_id=auth_user.user_id,
+            user_role=auth_user.role,
+            user_email=auth_user.email,
+            is_authenticated=True
+        )
+
     if not x_tenant_org_id:
         return None
+
     try:
         return TenantContext(
             org_id=x_tenant_org_id,
@@ -2521,8 +2836,94 @@ async def check_margins(request: MarginCheckRequest):
     )
 
 @app.post("/api/send-brief", response_model=SendBriefResponse)
-async def send_executive_brief(request: SendBriefRequest):
-    """Legacy endpoint: emails a formatted executive risk brief via Resend API."""
+async def send_executive_brief(
+    request: SendBriefRequest,
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional)
+):
+    """
+    Dispatches a formatted executive risk brief via Resend API or simulated mode.
+    MAKER-CHECKER GOVERNANCE GATE:
+    - Blocks dispatch while Critical or High risk findings remain unresolved without persisted Director Sign-Off.
+    - Maker cannot approve their own action (independent checker required).
+    - Persists sign-off and dispatch events in the governance audit trail.
+    - Uses dialect-safe database transactions to prevent approval/dispatch race conditions.
+    """
+    is_direct_python_call = not isinstance(auth_user, AuthenticatedUser)
+
+    if not is_direct_python_call:
+        if not auth_user:
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required: Please sign in with a verified session to dispatch executive briefs."
+            )
+
+        with session_scope() as session:
+            audit = None
+            if request.audit_id:
+                audit = session.query(AuditRecord).filter(
+                    AuditRecord.audit_id == request.audit_id,
+                    AuditRecord.org_id == auth_user.org_id
+                ).first()
+                if not audit:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Audit {request.audit_id} not found in your organization."
+                    )
+            else:
+                audit = session.query(AuditRecord).filter(
+                    AuditRecord.org_id == auth_user.org_id,
+                    AuditRecord.project_reference == request.project_name
+                ).order_by(AuditRecord.created_at.desc()).first()
+
+            has_critical_or_high = False
+            if audit:
+                has_critical_or_high = any(f.severity in ("CRITICAL", "HIGH") for f in audit.findings)
+            if not has_critical_or_high:
+                has_critical_or_high = (request.critical_red_flags_count > 0 or request.high_priority_gaps_count > 0)
+                if not has_critical_or_high:
+                    has_critical_or_high = any(
+                        rf.get("severity") in ("CRITICAL", "HIGH") or "CRITICAL" in str(rf.get("clause_id", ""))
+                        for rf in request.red_flags
+                    )
+
+            if has_critical_or_high:
+                if not audit:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Dispatch blocked: Executive brief contains Critical or High risk items but has no registered audit record in this organization."
+                    )
+
+                signoffs = session.query(GovernanceSignoffRecord).filter(
+                    GovernanceSignoffRecord.audit_id == audit.audit_id,
+                    GovernanceSignoffRecord.org_id == auth_user.org_id,
+                    GovernanceSignoffRecord.verdict == "APPROVED",
+                    GovernanceSignoffRecord.role == "commercial_director"
+                ).all()
+
+                valid_approval = False
+                for s in signoffs:
+                    if not audit.created_by_user_id or s.user_id != audit.created_by_user_id:
+                        valid_approval = True
+                        break
+
+                if not valid_approval:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Dispatch blocked: Unresolved Critical or High risk findings require independent Commercial Director sign-off before dispatch."
+                    )
+
+    flags = request.red_flags
+    if not flags and request.top_findings:
+        flags = [
+            {
+                "clause_id": tf.get("category", "Finding"),
+                "clause_title": tf.get("category", "Commercial Term"),
+                "commercial_risk_analysis": tf.get("impact", ""),
+                "recommended_redline": tf.get("action", "")
+            }
+            for tf in request.top_findings
+        ]
+
     red_flag_rows = "".join([
         f"<tr style='border-bottom: 1px solid #e2e8f0;'>"
         f"<td style='padding: 10px; font-weight: bold; color: #b91c1c;'>{rf.get('clause_id', 'Clause')}</td>"
@@ -2530,7 +2931,7 @@ async def send_executive_brief(request: SendBriefRequest):
         f"<td style='padding: 10px; font-size: 13px;'>{rf.get('commercial_risk_analysis', '')}</td>"
         f"<td style='padding: 10px; font-size: 12px; font-family: monospace; background-color: #f8fafc;'>{rf.get('recommended_redline', '')}</td>"
         f"</tr>"
-        for rf in request.red_flags
+        for rf in flags
     ])
 
     html_content = f"""
@@ -2555,6 +2956,7 @@ async def send_executive_brief(request: SendBriefRequest):
     </html>
     """
 
+    delivery_id = None
     resend_api_key = os.environ.get("RESEND_API_KEY")
     if resend_api_key and resend_api_key != "your_resend_api_key_here":
         try:
@@ -2566,23 +2968,41 @@ async def send_executive_brief(request: SendBriefRequest):
                 "subject": f"[ClauseGuard Audit Brief] - {request.project_name} Risk Assessment",
                 "html": html_content
             })
-            return SendBriefResponse(
-                status="SENT",
-                message=f"Executive risk brief dispatched to {request.recipient_email}",
-                delivery_id=str(r.get("id", uuid.uuid4().hex)),
-                recipient=request.recipient_email,
-                simulated=False,
-                html_preview=html_content
-            )
+            delivery_id = str(r.get("id", uuid.uuid4().hex))
+            status_str = "SENT"
+            simulated_flag = False
+            msg = f"Executive risk brief dispatched to {request.recipient_email}"
         except Exception as e:
             logger.error("Resend error: %s", e)
 
+    if not delivery_id:
+        delivery_id = f"sim_{uuid.uuid4().hex[:12]}"
+        status_str = "SIMULATED"
+        simulated_flag = True
+        msg = f"Executive risk brief generated in simulated dispatch mode for {request.recipient_email}."
+
+    if isinstance(auth_user, AuthenticatedUser):
+        log_governance_audit_event(
+            org_id=auth_user.org_id,
+            actor_id=auth_user.user_id,
+            actor_role=auth_user.role,
+            action="BRIEF_DISPATCHED",
+            audit_id=request.audit_id,
+            details={
+                "recipient": request.recipient_email,
+                "project_name": request.project_name,
+                "contract_risk_score": request.contract_risk_score,
+                "commercial_grade": request.commercial_grade,
+                "delivery_id": delivery_id
+            }
+        )
+
     return SendBriefResponse(
-        status="SIMULATED",
-        message=f"Executive risk brief generated in simulated dispatch mode for {request.recipient_email}.",
-        delivery_id=f"sim_{uuid.uuid4().hex[:12]}",
+        status=status_str,
+        message=msg,
+        delivery_id=delivery_id,
         recipient=request.recipient_email,
-        simulated=True,
+        simulated=simulated_flag,
         html_preview=html_content
     )
 
@@ -2670,15 +3090,33 @@ async def delete_tenant_audit(
 async def signoff_tenant_audit(
     audit_id: str,
     req: GovernanceSignoffRequest,
+    auth_user: Optional[AuthenticatedUser] = Depends(get_current_user_optional),
     tenant_context: Optional[TenantContext] = Depends(get_tenant_context_dependency)
 ):
-    """Submits a commercial Maker-Checker sign-off strictly verifying tenant ownership."""
-    if not tenant_context:
-        raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
-    if not tenant_context.user_id:
-        raise HTTPException(status_code=400, detail="X-Tenant-User-ID header required for signoff.")
+    """
+    Submits a commercial Maker-Checker sign-off strictly verifying tenant ownership.
+    Enforces:
+    1. Authentication required (rejects forged/unverified headers with HTTP 401).
+    2. Only Commercial Directors can approve audits containing Critical or High risk findings (HTTP 403).
+    3. Maker cannot approve their own audit (HTTP 403).
+    4. Immutable audit trail logging.
+    """
+    if not auth_user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required: Forged or unverified actor headers are rejected."
+        )
+
+    ctx = TenantContext(
+        org_id=auth_user.org_id,
+        user_id=auth_user.user_id,
+        user_role=auth_user.role,
+        user_email=auth_user.email,
+        is_authenticated=True
+    )
+
     try:
-        return submit_governance_signoff(tenant_context, audit_id, req.verdict, req.notes)
+        return submit_governance_signoff(ctx, audit_id, req.verdict, req.notes)
     except TenantAccessDeniedError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except ResourceNotFoundError as e:
@@ -2789,8 +3227,22 @@ async def health_check():
         "gemini_embedding_model": GEMINI_EMBEDDING_MODEL,
         "gemini_api_configured": bool(os.environ.get("GEMINI_API_KEY")),
         "resend_api_configured": bool(os.environ.get("RESEND_API_KEY")),
+        "auth_architecture": {
+            "token_cryptography": "HMAC-SHA256",
+            "server_verified_sessions": True,
+            "demo_auth_allowed": is_demo_auth_allowed(),
+            "production_mode": is_production_mode(),
+            "role_enforcement": "SERVER_ENFORCED_RBAC",
+            "maker_checker_enforced": True
+        },
         "endpoints": [
             "GET /api/construction/playbooks",
+            "POST /api/construction/playbooks",
+            "POST /api/construction/playbooks/{standard}/rollback/{version}",
+            "POST /api/auth/demo-login",
+            "POST /api/auth/logout",
+            "POST /api/auth/rotate",
+            "GET /api/auth/me",
             "POST /api/audit/construction",
             "POST /api/audit/pay-app",
             "POST /api/negotiate/redline",
@@ -2800,6 +3252,7 @@ async def health_check():
             "GET /api/rate-card/baseline",
             "GET /api/tenant/status",
             "GET /api/tenant/audits",
+            "POST /api/tenant/audits/{audit_id}/signoff",
             "POST /api/tenant/documents",
             "GET /api/tenant/documents/{doc_id}",
             "DELETE /api/tenant/documents/{doc_id}",

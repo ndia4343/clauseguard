@@ -6,6 +6,8 @@ Enforces foreign-key constraints, parameterized transactions, and indexing.
 
 import os
 import json
+import uuid
+import shutil
 import logging
 from datetime import datetime
 from contextlib import contextmanager
@@ -71,6 +73,26 @@ except Exception as _dir_err:
 DATABASE_URL = os.environ.get("DATABASE_URL") or f"sqlite:///{DEFAULT_SQLITE_PATH}"
 
 
+def backup_database_if_exists(db_path: Optional[str] = None) -> Optional[str]:
+    """
+    Backs up existing SQLite database before schema migrations to ensure preservation.
+    Never drops or destroys customer data.
+    """
+    target_path = db_path or (
+        DATABASE_URL.replace("sqlite:///", "") if DATABASE_URL.startswith("sqlite") else DEFAULT_SQLITE_PATH
+    )
+    if os.path.exists(target_path) and os.path.isfile(target_path) and os.path.getsize(target_path) > 0:
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        backup_path = f"{target_path}.bak_{timestamp}"
+        try:
+            shutil.copy2(target_path, backup_path)
+            logger.info("Backed up persistent database to %s", backup_path)
+            return backup_path
+        except Exception as e:
+            logger.warning("Database backup could not be completed: %s", e)
+    return None
+
+
 # ==============================================================================
 # RELATIONAL MODELS WITH TENANT ISOLATION (ORG_ID)
 # ==============================================================================
@@ -102,6 +124,7 @@ class User(Base):
 
     organization = relationship("Organization", back_populates="users")
     signoffs = relationship("GovernanceSignoffRecord", back_populates="user")
+    sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("ix_users_org_email", "org_id", "email", unique=True),
@@ -214,6 +237,66 @@ class GovernanceSignoffRecord(Base):
     )
 
 
+class UserSession(Base):
+    """Cryptographically verified user session records for server-side auth, revocation, and rotation."""
+    __tablename__ = "user_sessions"
+
+    session_id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False, index=True)
+    org_id = Column(String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True)
+    is_revoked = Column(Boolean, default=False, nullable=False)
+    rotated_to_session_id = Column(String(64), nullable=True)
+
+    user = relationship("User", back_populates="sessions")
+
+    __table_args__ = (
+        Index("ix_sessions_user_org", "user_id", "org_id"),
+        Index("ix_sessions_active", "session_id", "is_revoked", "expires_at"),
+    )
+
+
+class CompanyPlaybookRecord(Base):
+    """Versioned commercial company playbook thresholds locked by Commercial Director."""
+    __tablename__ = "company_playbooks"
+
+    playbook_id = Column(String(64), primary_key=True)
+    org_id = Column(String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False, index=True)
+    contract_standard = Column(String(32), nullable=False)  # FIDIC, JCT, NEC, AIA, Bespoke
+    version = Column(Integer, nullable=False)
+    thresholds_json = Column(Text, nullable=False)
+    change_summary = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_by_user_id = Column(String(64), ForeignKey("users.user_id"), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        Index("ix_playbooks_org_standard_ver", "org_id", "contract_standard", "version", unique=True),
+    )
+
+
+class GovernanceAuditTrailRecord(Base):
+    """Immutable audit trail of security, sign-off, playbook, and dispatch events."""
+    __tablename__ = "governance_audit_trail"
+
+    event_id = Column(String(64), primary_key=True)
+    org_id = Column(String(64), ForeignKey("organizations.org_id", ondelete="CASCADE"), nullable=False, index=True)
+    audit_id = Column(String(64), ForeignKey("audit_records.audit_id", ondelete="SET NULL"), nullable=True, index=True)
+    finding_id = Column(String(64), nullable=True)
+    actor_id = Column(String(64), ForeignKey("users.user_id"), nullable=False)
+    actor_role = Column(String(64), nullable=False)
+    action = Column(String(64), nullable=False)  # PLAYBOOK_EDIT, PLAYBOOK_ROLLBACK, DIRECTOR_SIGN_OFF, BRIEF_DISPATCHED
+    details_json = Column(Text, nullable=False, default="{}")
+    timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_audit_trail_org_action", "org_id", "action", "timestamp"),
+    )
+
+
 # ==============================================================================
 # DATABASE ENGINE & CONNECTION FACTORY
 # ==============================================================================
@@ -255,8 +338,10 @@ def get_session_factory() -> sessionmaker:
         _SessionFactory = sessionmaker(bind=get_engine(), expire_on_commit=False)
     return _SessionFactory
 
-def init_db(engine: Optional[Engine] = None) -> None:
-    """Initializes the relational schema and verifies table creation."""
+def init_db(engine: Optional[Engine] = None, backup: bool = True) -> None:
+    """Initializes the relational schema and verifies table creation safely without destroying data."""
+    if backup:
+        backup_database_if_exists()
     target_engine = engine or get_engine()
     Base.metadata.create_all(bind=target_engine)
     logger.info("ClauseGuard relational database initialized successfully.")
