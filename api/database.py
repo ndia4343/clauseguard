@@ -5,10 +5,12 @@ Enforces foreign-key constraints, parameterized transactions, and indexing.
 """
 
 import os
+import sys
 import json
 import uuid
 import shutil
 import logging
+import tempfile
 from datetime import datetime
 from contextlib import contextmanager
 from typing import Generator, Optional
@@ -38,6 +40,8 @@ Base = declarative_base()
 
 def get_data_dir() -> str:
     """Returns local data directory, defaulting to /tmp on Vercel serverless."""
+    if os.environ.get("CLAUSEGUARD_DATA_DIR"):
+        return os.environ["CLAUSEGUARD_DATA_DIR"]
     if os.environ.get("VERCEL"):
         return "/tmp"
     project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -45,15 +49,22 @@ def get_data_dir() -> str:
 
 def get_secure_vault_dir() -> str:
     """Returns the secure vault storage directory, honoring VERCEL environment overrides."""
+    if os.environ.get("CLAUSEGUARD_VAULT_DIR"):
+        return os.environ["CLAUSEGUARD_VAULT_DIR"]
     if os.environ.get("VERCEL"):
         return "/tmp/secure_vault"
     return os.path.join(get_data_dir(), "secure_vault")
 
 def get_default_sqlite_path() -> str:
     """Returns the default SQLite persistent database path."""
+    if os.environ.get("CLAUSEGUARD_DB_PATH"):
+        return os.environ["CLAUSEGUARD_DB_PATH"]
     if os.environ.get("VERCEL"):
         return "/tmp/clauseguard_persistent.db"
     return os.path.join(get_data_dir(), "clauseguard_persistent.db")
+
+def get_database_url() -> str:
+    return os.environ.get("DATABASE_URL") or f"sqlite:///{get_default_sqlite_path()}"
 
 DATA_DIR = get_data_dir()
 SECURE_VAULT_DIR = get_secure_vault_dir()
@@ -63,14 +74,14 @@ try:
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(SECURE_VAULT_DIR, exist_ok=True)
 except Exception as _dir_err:
-    logger.warning("Could not create local data directories (%s), falling back to /tmp", _dir_err)
-    DATA_DIR = "/tmp"
-    SECURE_VAULT_DIR = "/tmp/secure_vault"
-    DEFAULT_SQLITE_PATH = "/tmp/clauseguard_persistent.db"
+    logger.warning("Could not create local data directories (%s), falling back to tempdir", _dir_err)
+    DATA_DIR = tempfile.gettempdir() if sys.platform == "win32" else "/tmp"
+    SECURE_VAULT_DIR = os.path.join(DATA_DIR, "secure_vault")
+    DEFAULT_SQLITE_PATH = os.path.join(DATA_DIR, "clauseguard_persistent.db")
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(SECURE_VAULT_DIR, exist_ok=True)
 
-DATABASE_URL = os.environ.get("DATABASE_URL") or f"sqlite:///{DEFAULT_SQLITE_PATH}"
+DATABASE_URL = get_database_url()
 
 
 def backup_database_if_exists(db_path: Optional[str] = None) -> Optional[str]:
@@ -301,13 +312,14 @@ class GovernanceAuditTrailRecord(Base):
 # DATABASE ENGINE & CONNECTION FACTORY
 # ==============================================================================
 
-def create_clauseguard_engine(database_url: str = DATABASE_URL) -> Engine:
+def create_clauseguard_engine(database_url: Optional[str] = None) -> Engine:
     """Creates a configured SQLAlchemy Engine supporting SQLite and PostgreSQL."""
-    is_sqlite = database_url.startswith("sqlite")
+    db_url = database_url or get_database_url()
+    is_sqlite = db_url.startswith("sqlite")
     connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
 
     engine = create_engine(
-        database_url,
+        db_url,
         connect_args=connect_args,
         pool_pre_ping=True,
     )
@@ -331,6 +343,19 @@ def get_engine() -> Engine:
     if _engine is None:
         _engine = create_clauseguard_engine()
     return _engine
+
+
+def reset_database_engine(new_engine: Optional[Engine] = None) -> None:
+    """Resets the singleton database engine and session factory for clean test isolation and restarts."""
+    global _engine, _SessionFactory
+    if _engine is not None and new_engine is None:
+        try:
+            _engine.dispose()
+        except Exception:
+            pass
+    _engine = new_engine
+    _SessionFactory = None
+
 
 def get_session_factory() -> sessionmaker:
     global _SessionFactory

@@ -262,7 +262,8 @@ def generate_gemini_embedding(
         "taskType": task_type
     }
     try:
-        res = requests.post(endpoint_url, json=payload, timeout=8)
+        gemini_timeout = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", 10.0))
+        res = requests.post(endpoint_url, json=payload, timeout=gemini_timeout)
         if res.status_code != 200:
             raise EmbeddingError(f"Gemini embedding API error (HTTP {res.status_code}): {res.text}")
         data = res.json()

@@ -105,6 +105,7 @@ try:
         UserSession,
         User,
         Organization,
+        reset_database_engine,
     )
     from api.auth import (
         AuthenticatedUser,
@@ -151,6 +152,7 @@ except ImportError:
         UserSession,
         User,
         Organization,
+        reset_database_engine,
     )
     from auth import (
         AuthenticatedUser,
@@ -2440,6 +2442,7 @@ async def audit_construction(
     # 1. Attempt Gemini 1.5/2.0 API call if GEMINI_API_KEY is configured
     gemini_key = os.environ.get("GEMINI_API_KEY")
     rag_summary = None
+    gemini_fault_reason = None
     if gemini_key and not gemini_key.startswith("your_") and len(gemini_key) > 10:
         try:
             import requests
@@ -2507,7 +2510,8 @@ Return ONLY valid JSON adhering strictly to this schema:
                     "temperature": 0.2
                 }
             }
-            res = requests.post(endpoint_url, json=payload, timeout=6)
+            gemini_timeout = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", 10.0))
+            res = requests.post(endpoint_url, json=payload, timeout=gemini_timeout)
             if res.status_code == 200:
                 raw_json = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 data = json.loads(raw_json)
@@ -2516,6 +2520,7 @@ Return ONLY valid JSON adhering strictly to this schema:
 
                 # Add RAG telemetry into workflow_metrics
                 data["workflow_metrics"] = data.get("workflow_metrics") or {}
+                data["workflow_metrics"]["analysis_status"] = "FULL_AI_AND_RAG"
                 if rag_summary:
                     data["workflow_metrics"]["rag_retrieval_active"] = rag_summary.get("retrieval_active", False)
                     data["workflow_metrics"]["rag_chunks_indexed"] = rag_summary.get("total_chunks_indexed", 0)
@@ -2537,8 +2542,13 @@ Return ONLY valid JSON adhering strictly to this schema:
                     except Exception as _persist_err:
                         logger.warning("Failed to persist Gemini audit for tenant %s: %s", tenant_context.org_id, _persist_err)
                 return res_obj
+            else:
+                gemini_fault_reason = f"HTTP_{res.status_code}"
+                logger.warning("Gemini returned non-200 status (%d). Falling back to deterministic engine.", res.status_code)
         except Exception as e:
-            logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", e)
+            gemini_fault_reason = type(e).__name__
+            safe_err = mask_secret(str(e))
+            logger.warning("Gemini API call bypassed (%s). Using deterministic commercial engine.", safe_err)
 
     # 2. Deterministic commercial construction domain engines
     if request.doc_type == "subcontract_tender":
@@ -2551,6 +2561,13 @@ Return ONLY valid JSON adhering strictly to this schema:
         audit_res = audit_pay_app_text_engine(text, request.project_reference, currency, standard, thresholds)
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported document workflow: {request.doc_type}")
+
+    # Flag limited-analysis status when AI call was attempted/bypassed
+    if gemini_key and not gemini_key.startswith("your_"):
+        audit_res.workflow_metrics["analysis_status"] = "LIMITED_ANALYSIS"
+        audit_res.workflow_metrics["ai_fallback_active"] = True
+        if gemini_fault_reason:
+            audit_res.workflow_metrics["fault_reason"] = gemini_fault_reason
 
     if isinstance(tenant_context, TenantContext):
         try:
@@ -2973,7 +2990,25 @@ async def send_executive_brief(
             simulated_flag = False
             msg = f"Executive risk brief dispatched to {request.recipient_email}"
         except Exception as e:
-            logger.error("Resend error: %s", e)
+            logger.error("Resend delivery failed: %s", e)
+            if isinstance(auth_user, AuthenticatedUser):
+                log_governance_audit_event(
+                    org_id=auth_user.org_id,
+                    actor_id=auth_user.user_id,
+                    actor_role=auth_user.role,
+                    action="DISPATCH_FAILED",
+                    audit_id=request.audit_id,
+                    details={
+                        "recipient": request.recipient_email,
+                        "project_name": request.project_name,
+                        "error": str(e),
+                        "status": "DISPATCH_FAILED"
+                    }
+                )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Executive brief delivery failed: {str(e)}"
+            )
 
     if not delivery_id:
         delivery_id = f"sim_{uuid.uuid4().hex[:12]}"
