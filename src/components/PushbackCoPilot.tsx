@@ -110,10 +110,12 @@ function buildGeneratedDraft(
 
     if (acceptedFindings.length > 0) {
       itemsBlock = acceptedFindings
-        .map(
-          (f, i) =>
-            `ADJUSTMENT ${i + 1}: ${f.issue_title}\n• Contract Ground: ${f.commercial_impact}\n• Certified Revision: ${f.recommended_action}`
-        )
+        .map((f, i) => {
+          const redlinePart = f.suggested_redline
+            ? `\n• Agreed Amendment Language:\n${cleanAmendmentLanguage(f.suggested_redline)}`
+            : "";
+          return `ADJUSTMENT ${i + 1}: ${f.issue_title}\n• Contract Ground: ${f.commercial_impact}\n• Certified Revision: ${f.recommended_action}${redlinePart}`;
+        })
         .join("\n\n");
     } else {
       itemsBlock = `ADJUSTMENT 1: Overhead & Profit capped at contract ceiling (10% OH + 5% Profit).\nADJUSTMENT 2: Hoisting & equipment positioning are inclusive within base trade package.\nADJUSTMENT 3: Extension of Time requires contemporaneous critical-path delay fragment.`;

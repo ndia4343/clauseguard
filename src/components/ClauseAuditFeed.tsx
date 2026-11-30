@@ -22,6 +22,11 @@ import {
   Clock,
   Lock,
   Upload,
+  Search,
+  Edit3,
+  RotateCcw,
+  X,
+  Filter,
 } from "lucide-react";
 
 interface ClauseAuditFeedProps {
@@ -35,6 +40,8 @@ interface ClauseAuditFeedProps {
   onEscalateToDirector?: (findingId: string) => void;
   onUploadClick?: () => void;
   isCleared?: boolean;
+  onUpdateRedline?: (findingId: string, customRedline: string) => void;
+  onResetRedline?: (findingId: string) => void;
 }
 
 function formatHouseRule(rule?: string): string | null {
@@ -106,10 +113,16 @@ export function ClauseAuditFeed({
   onEscalateToDirector,
   onUploadClick,
   isCleared = false,
+  onUpdateRedline,
+  onResetRedline,
 }: ClauseAuditFeedProps) {
   const [showBaselineSOW, setShowBaselineSOW] = useState<boolean>(false);
   const [filterSeverity, setFilterSeverity] = useState<string>("ALL");
+  const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [expandedExcerpts, setExpandedExcerpts] = useState<Record<string, boolean>>({});
+  const [editingRedlineId, setEditingRedlineId] = useState<string | null>(null);
+  const [editedRedlineDraft, setEditedRedlineDraft] = useState<string>("");
 
   const toggleExcerpt = (findingId: string) => {
     setExpandedExcerpts((prev) => ({ ...prev, [findingId]: !prev[findingId] }));
@@ -117,9 +130,93 @@ export function ClauseAuditFeed({
 
   const findings = auditData.findings || [];
 
+  const categoryFilters = [
+    { id: "ALL", label: "All Categories" },
+    { id: "PAYMENT", label: "Payment & Retainage" },
+    { id: "LIABILITY", label: "Indemnity & Liability" },
+    { id: "DELAY", label: "Delay & LDs" },
+    { id: "SCOPE", label: "Scope & Variations" },
+    { id: "INSURANCE", label: "Insurance & Compliance" },
+  ];
+
   const filteredFindings = findings.filter((f) => {
-    if (filterSeverity === "ALL") return true;
-    return f.severity === filterSeverity;
+    // 1. Severity filter
+    if (filterSeverity !== "ALL" && f.severity !== filterSeverity) {
+      return false;
+    }
+
+    // 2. Category filter
+    if (selectedCategory !== "ALL") {
+      const catUpper = (f.category || "").toUpperCase();
+      const titleUpper = (f.issue_title || "").toUpperCase();
+      if (selectedCategory === "PAYMENT") {
+        if (
+          !catUpper.includes("PAY") &&
+          !catUpper.includes("RETENTION") &&
+          !catUpper.includes("BILLING") &&
+          !titleUpper.includes("PAY") &&
+          !titleUpper.includes("RETAIN")
+        )
+          return false;
+      } else if (selectedCategory === "LIABILITY") {
+        if (
+          !catUpper.includes("LIABIL") &&
+          !catUpper.includes("INDEMN") &&
+          !titleUpper.includes("LIABIL") &&
+          !titleUpper.includes("INDEMN")
+        )
+          return false;
+      } else if (selectedCategory === "DELAY") {
+        if (
+          !catUpper.includes("DELAY") &&
+          !catUpper.includes("DAMAGES") &&
+          !catUpper.includes("EOT") &&
+          !catUpper.includes("TIME") &&
+          !titleUpper.includes("DELAY") &&
+          !titleUpper.includes("LIQUIDATED")
+        )
+          return false;
+      } else if (selectedCategory === "SCOPE") {
+        if (
+          !catUpper.includes("SCOPE") &&
+          !catUpper.includes("VARIATION") &&
+          !catUpper.includes("MARKUP") &&
+          !titleUpper.includes("SCOPE") &&
+          !titleUpper.includes("VARIATION")
+        )
+          return false;
+      } else if (selectedCategory === "INSURANCE") {
+        if (
+          !catUpper.includes("INSUR") &&
+          !catUpper.includes("COI") &&
+          !catUpper.includes("POLICY") &&
+          !catUpper.includes("WAIVER") &&
+          !titleUpper.includes("INSUR")
+        )
+          return false;
+      }
+    }
+
+    // 3. Keyword / Clause search
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      const matchesId = f.finding_id.toLowerCase().includes(q);
+      const matchesTitle = f.issue_title.toLowerCase().includes(q);
+      const matchesClause = (f.clause_reference || "").toLowerCase().includes(q);
+      const matchesExcerpt = (f.verbatim_excerpt || "").toLowerCase().includes(q);
+      const matchesAction = (f.recommended_action || "").toLowerCase().includes(q);
+      const matchesImpact = (f.commercial_impact || "").toLowerCase().includes(q);
+      return (
+        matchesId ||
+        matchesTitle ||
+        matchesClause ||
+        matchesExcerpt ||
+        matchesAction ||
+        matchesImpact
+      );
+    }
+
+    return true;
   });
 
   const acceptedCount = findings.filter((f) => f.accepted).length;
@@ -259,33 +356,90 @@ export function ClauseAuditFeed({
         </div>
       )}
 
-      {/* Feed Filter & Counter Bar */}
-      <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-stone-200 shadow-sm">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-charcoal-900 uppercase font-mono tracking-wider">
-            Flagged Provisions & Qualifications
-          </span>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-stone-100 text-stone-700 border border-stone-200 font-semibold">
-            {findings.length} Flagged • {acceptedCount} Approved
-          </span>
+      {/* Feed Search & Filter Control Center */}
+      <div className="bg-white p-3 rounded-lg border border-stone-200 shadow-sm space-y-2.5">
+        {/* Row 1: Search Bar & Severity Toggles */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+          {/* Real-time Keyword & Clause Search */}
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search clause # (e.g. 14.7), keyword, or risk title..."
+              className="w-full pl-8 pr-7 py-1.5 text-xs font-sans rounded-md border border-stone-200 bg-stone-50/70 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1E2022]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2 top-2 text-stone-400 hover:text-stone-700 text-xs"
+                title="Clear search"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          {/* Severity Buttons */}
+          <div className="flex items-center gap-1 text-xs font-mono shrink-0">
+            <span className="text-stone-400 text-[10px] uppercase mr-0.5 hidden xs:inline">Severity:</span>
+            {(["ALL", "CRITICAL", "HIGH", "MODERATE"] as const).map((sev) => (
+              <button
+                key={sev}
+                type="button"
+                onClick={() => setFilterSeverity(sev)}
+                className={`px-2 py-1 rounded text-[10px] transition-all border ${
+                  filterSeverity === sev
+                    ? "bg-[#1E2022] text-[#F7F5F2] border-[#1E2022] font-bold"
+                    : "bg-white text-stone-600 border-stone-200 hover:bg-stone-50"
+                }`}
+              >
+                {sev}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 text-xs font-mono">
-          <span className="text-stone-400 text-[10px] uppercase mr-1">Filter:</span>
-          {(["ALL", "CRITICAL", "HIGH", "MODERATE"] as const).map((sev) => (
-            <button
-              key={sev}
-              type="button"
-              onClick={() => setFilterSeverity(sev)}
-              className={`px-2 py-0.5 rounded text-[10px] transition-all border ${
-                filterSeverity === sev
-                  ? "bg-charcoal-900 text-white border-charcoal-900 font-bold"
-                  : "bg-white text-stone-600 border-stone-200 hover:bg-stone-50"
-              }`}
-            >
-              {sev}
-            </button>
-          ))}
+        {/* Row 2: Category Filter Chips & Counter */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-stone-100 text-xs font-mono">
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5 max-w-full">
+            <Filter className="w-3 h-3 text-stone-400 shrink-0" />
+            {categoryFilters.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSelectedCategory(cat.id)}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-medium whitespace-nowrap transition-all border ${
+                  selectedCategory === cat.id
+                    ? "bg-[#FCF6E3] text-[#8C6510] border-[#E5C87A] font-bold shadow-2xs"
+                    : "bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100"
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-stone-500">
+            <span>
+              {filteredFindings.length} of {findings.length} provision{findings.length === 1 ? "" : "s"}
+            </span>
+            {(filterSeverity !== "ALL" || selectedCategory !== "ALL" || searchQuery) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterSeverity("ALL");
+                  setSelectedCategory("ALL");
+                  setSearchQuery("");
+                }}
+                className="text-amber-800 hover:text-amber-950 font-semibold underline"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -311,11 +465,22 @@ export function ClauseAuditFeed({
             </div>
           </div>
         ) : filteredFindings.length === 0 ? (
-          <div className="bg-white border border-stone-200 rounded-lg p-6 text-center text-stone-500 shadow-sm">
-            <CheckCircle2 className="w-6 h-6 mx-auto text-sage-600 mb-1.5" />
+          <div className="bg-white border border-stone-200 rounded-lg p-6 text-center text-stone-500 shadow-sm space-y-2">
+            <CheckCircle2 className="w-6 h-6 mx-auto text-stone-400 mb-1" />
             <p className="text-xs font-semibold text-charcoal-800">
-              No provisions match the selected filter.
+              No provisions match the current search & category filter.
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                setFilterSeverity("ALL");
+                setSelectedCategory("ALL");
+                setSearchQuery("");
+              }}
+              className="text-xs font-mono text-amber-800 hover:text-amber-950 underline font-bold"
+            >
+              Reset all filters
+            </button>
           </div>
         ) : (
           filteredFindings.map((finding) => {
@@ -516,17 +681,110 @@ export function ClauseAuditFeed({
                     )}
                   </div>
 
-                  {/* True Inline Visual Redline */}
-                  {redlineHtml && (
-                    <div className="bg-white border border-stone-200 rounded p-2.5 text-xs text-charcoal-800 leading-relaxed font-sans">
-                      <div className="text-[9.5px] font-mono uppercase font-bold text-stone-500 mb-1">
-                        Proposed Contract Amendment:
+                  {/* True Inline Visual Redline & Inline Amendment Customization */}
+                  {editingRedlineId === finding.finding_id ? (
+                    <div className="bg-[#FCFBF9] border border-[#DFB13B] rounded-lg p-3 space-y-2 text-xs font-mono shadow-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] uppercase font-bold text-[#8C6510] flex items-center gap-1.5">
+                          <Edit3 className="w-3.5 h-3.5 text-[#C69320]" />
+                          <span>Customize Amendment Wording</span>
+                        </span>
+                        {finding.original_suggested_redline && onResetRedline && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onResetRedline(finding.finding_id);
+                              setEditedRedlineDraft(finding.original_suggested_redline || "");
+                            }}
+                            className="text-[10px] text-amber-800 hover:text-amber-950 underline flex items-center gap-1 font-semibold"
+                            title="Reset to initial AI suggestion"
+                          >
+                            <RotateCcw className="w-3 h-3 text-amber-700" />
+                            <span>Reset to AI Default</span>
+                          </button>
+                        )}
                       </div>
-                      <div
-                        dangerouslySetInnerHTML={{ __html: redlineHtml }}
-                        className="leading-normal"
+                      <textarea
+                        value={editedRedlineDraft}
+                        onChange={(e) => setEditedRedlineDraft(e.target.value)}
+                        rows={3}
+                        placeholder="Enter customized clause wording (e.g. STRIKE: '...' INSERT: '...' or plain contract text)..."
+                        className="w-full p-2 text-xs font-mono bg-white border border-stone-300 rounded focus:ring-1 focus:ring-[#1E2022] focus:outline-none"
                       />
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-1">
+                        <span className="text-[10px] text-stone-500 font-sans">
+                          Customized phrasing automatically syncs into Commercial Rider transmittal upon approval.
+                        </span>
+                        <div className="flex items-center gap-2 self-end sm:self-auto">
+                          <button
+                            type="button"
+                            onClick={() => setEditingRedlineId(null)}
+                            className="px-2.5 py-1 rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-semibold"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onUpdateRedline) {
+                                onUpdateRedline(finding.finding_id, editedRedlineDraft);
+                              }
+                              setEditingRedlineId(null);
+                            }}
+                            className="px-3 py-1 rounded bg-[#1E2022] hover:bg-[#2A2D30] text-[#F7F5F2] text-[11px] font-bold flex items-center gap-1"
+                          >
+                            <Check className="w-3 h-3 text-[#DFB13B]" />
+                            <span>Save Amendment</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
+                  ) : (
+                    finding.suggested_redline && (
+                      <div className="bg-white border border-stone-200 rounded p-2.5 text-xs text-charcoal-800 leading-relaxed font-sans space-y-1.5">
+                        <div className="flex items-center justify-between text-[9.5px] font-mono uppercase font-bold text-stone-500">
+                          <div className="flex items-center gap-2">
+                            <span>Proposed Contract Amendment:</span>
+                            {finding.original_suggested_redline && (
+                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold">
+                                Custom Wording
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {finding.original_suggested_redline && onResetRedline && (
+                              <button
+                                type="button"
+                                onClick={() => onResetRedline(finding.finding_id)}
+                                className="text-stone-500 hover:text-charcoal-900 flex items-center gap-1 font-semibold text-[10px] underline"
+                                title="Reset to initial AI suggestion"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5 text-stone-400" />
+                                <span>Reset Default</span>
+                              </button>
+                            )}
+                            {!isSitePM && onUpdateRedline && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingRedlineId(finding.finding_id);
+                                  setEditedRedlineDraft(finding.suggested_redline || "");
+                                }}
+                                className="text-[#8C6510] hover:text-[#5E4207] flex items-center gap-1 font-bold text-[10px] hover:bg-[#FCF6E3] px-1.5 py-0.5 rounded transition-colors"
+                                title="Edit proposed amendment wording"
+                              >
+                                <Edit3 className="w-3 h-3 text-[#C69320]" />
+                                <span>Customize</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          dangerouslySetInnerHTML={{ __html: redlineHtml }}
+                          className="leading-normal"
+                        />
+                      </div>
+                    )
                   )}
 
                   {/* Footer Row: Action & Maker-Checker Approval Gate */}

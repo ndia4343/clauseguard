@@ -10,6 +10,7 @@ import { PlaybookDrawer } from "@/components/PlaybookDrawer";
 import { ExecutiveExportModal } from "@/components/ExecutiveExportModal";
 import { TeamAccessDrawer } from "@/components/TeamAccessDrawer";
 import { AuditHistoryDrawer } from "@/components/AuditHistoryDrawer";
+import { NavigationHeader } from "@/components/NavigationHeader";
 
 import {
   WorkflowModule,
@@ -274,6 +275,9 @@ export default function ClauseGuardPage() {
 
   // Audit History Vault Drawer State
   const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState<boolean>(false);
+
+  // Tablet/Mobile Split-View Toggle (< 1024px)
+  const [mobileWorkspaceTab, setMobileWorkspaceTab] = useState<"findings" | "rider">("findings");
 
   // Hidden File Input
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -567,6 +571,68 @@ export default function ClauseGuardPage() {
       }));
     } else if (activeModule === "pay_application") {
       handleToggleWithholdItem("05-200");
+    }
+  };
+
+  // Inline Redline Customization: update finding's suggested_redline and preserve original
+  const handleUpdateCustomRedline = (findingId: string, updatedRedline: string) => {
+    const updateFinding = (f: AuditFinding) => {
+      if (f.finding_id === findingId) {
+        return {
+          ...f,
+          original_suggested_redline: f.original_suggested_redline || f.suggested_redline,
+          suggested_redline: updatedRedline,
+        };
+      }
+      return f;
+    };
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map(updateFinding),
+      }));
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map(updateFinding),
+      }));
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map(updateFinding),
+      }));
+    }
+  };
+
+  // Inline Redline Reset: restore finding's original AI suggested_redline
+  const handleResetCustomRedline = (findingId: string) => {
+    const resetFinding = (f: AuditFinding) => {
+      if (f.finding_id === findingId && f.original_suggested_redline) {
+        return {
+          ...f,
+          suggested_redline: f.original_suggested_redline,
+          original_suggested_redline: undefined,
+        };
+      }
+      return f;
+    };
+
+    if (activeModule === "subcontract_tender") {
+      setSubcontractAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map(resetFinding),
+      }));
+    } else if (activeModule === "change_order") {
+      setChangeOrderAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map(resetFinding),
+      }));
+    } else if (activeModule === "coi_compliance") {
+      setCoiAudit((prev) => ({
+        ...prev,
+        findings: prev.findings.map(resetFinding),
+      }));
     }
   };
 
@@ -1148,173 +1214,29 @@ export default function ClauseGuardPage() {
   return (
     <div className="min-h-screen bg-alabaster text-[#1E2022] font-sans flex flex-col">
       {/* =========================================================================
-          1. TOP NAVIGATION HEADER (DEEP ARCHITECTURAL CHARCOAL SINGLE ROW - NO WRAP)
+          1. TOP NAVIGATION HEADER (EXTRACTED RESPONSIVE COMPONENT)
       ========================================================================= */}
-      <header className="sticky top-0 z-40 bg-[#1E2022] border-b border-[#2C2E30] text-[#F7F5F2] shadow-md px-3 sm:px-4 py-2">
-        <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 overflow-x-auto whitespace-nowrap scrollbar-none">
-          {/* Left: Logo & Project Selector */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <ClauseGuardLogo size="md" variant="dark" showSubtitle={false} />
-
-            <div className="h-4 w-px bg-[#323538]" />
-
-            {/* Active Project Pill */}
-            <div className="flex items-center gap-1.5 bg-[#282A2D] border border-[#3A3D40] rounded-md px-2 py-1 text-xs">
-              <span className="text-[10px] font-mono uppercase text-[#A09D98] font-semibold shrink-0">
-                Project:
-              </span>
-              <select
-                value={selectedProject.id}
-                onChange={(e) => {
-                  const found = availableProjects.find((p) => p.id === e.target.value);
-                  if (found) {
-                    setSelectedProject(found);
-                    setCurrency(found.default_currency);
-                  }
-                }}
-                className="bg-transparent font-semibold text-[#F7F5F2] focus:outline-none cursor-pointer pr-1 max-w-[190px] truncate"
-                title={selectedProject.name}
-              >
-                {availableProjects.map((proj) => (
-                  <option key={proj.id} value={proj.id} className="bg-[#1E2022] text-[#F7F5F2]">
-                    {proj.name} ({proj.contract_standard})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Right: Controls & RBAC Actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Server-Side Session / Demo Auth Badge */}
-            {authSession.isAuthenticated && authSession.isDemoAuth ? (
-              <div
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/80 border border-amber-500/70 text-amber-300 text-xs font-mono font-bold shadow-sm"
-                title="Demo Auth Mode: Server-signed HMAC session active via secure cookie. In production, enterprise IdP / SSO (e.g. Clerk / Auth0) provides authenticated identity."
-              >
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                <span>DEMO AUTH MODE</span>
-              </div>
-            ) : (
-              <div
-                className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#282A2D] border border-[#3A3D40] text-[#A09D98] text-xs font-mono"
-                title="Production IdP / SSO authentication required. Gated demo auth disabled."
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-stone-500" />
-                <span className="text-[10px] uppercase font-semibold">IdP Required</span>
-              </div>
-            )}
-
-            {/* Active Role Selector Pill */}
-            <div className="flex items-center gap-1.5 bg-[#282A2D] border border-[#3A3D40] rounded-md px-2 py-1 text-xs">
-              <span className="text-[10px] font-mono uppercase text-[#DFB13B] font-semibold shrink-0">
-                Role:
-              </span>
-              <select
-                value={activeRole}
-                onChange={(e) => handleRoleSwitch(e.target.value as UserRole)}
-                className="bg-transparent font-bold text-[#F7F5F2] focus:outline-none cursor-pointer pr-1 max-w-[175px] truncate"
-                title="Switch role to test live permission boundaries"
-              >
-                <option value="commercial_director" className="bg-[#1E2022] text-[#F7F5F2]">
-                  Commercial Director (Admin)
-                </option>
-                <option value="quantity_surveyor" className="bg-[#1E2022] text-[#F7F5F2]">
-                  Quantity Surveyor / Estimator
-                </option>
-                <option value="site_project_manager" className="bg-[#1E2022] text-[#F7F5F2]">
-                  Site Project Manager
-                </option>
-              </select>
-            </div>
-
-            {/* Multi-Currency Selector */}
-            <div className="flex items-center gap-1 bg-[#282A2D] border border-[#3A3D40] rounded-md px-1.5 py-1 text-xs font-mono">
-              <span className="text-[10px] text-[#A09D98] uppercase font-semibold">
-                Curr:
-              </span>
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="bg-transparent font-bold text-[#F7F5F2] focus:outline-none cursor-pointer"
-              >
-                {CURRENCY_LIST.map((c) => (
-                  <option key={c.code} value={c.code} className="bg-[#1E2022] text-[#F7F5F2]">
-                    {c.code}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Hidden File Input */}
-            <input
-              type="file"
-              ref={fileInputRef}
-              onChange={handleFileUpload}
-              accept=".pdf,.docx,.txt"
-              className="hidden"
-            />
-
-            {/* Upload Document Button */}
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
-              title={isSitePM ? "Upload COI / Quote" : "Upload Contract"}
-            >
-              <Upload className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Upload</span>
-            </button>
-
-            {/* Export Audit PDF Button */}
-            <button
-              type="button"
-              onClick={() => setIsExportModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
-              title="Export Audit PDF"
-            >
-              <FileDown className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Export PDF</span>
-            </button>
-
-            {/* Audit History Vault Trigger */}
-            <button
-              type="button"
-              onClick={() => setIsHistoryDrawerOpen(true)}
-              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
-              title="Audit History & Saved Documents Vault"
-            >
-              <FolderArchive className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Audit History</span>
-            </button>
-
-            {/* Team & Access Drawer Button */}
-            <button
-              type="button"
-              onClick={() => setIsTeamDrawerOpen(true)}
-              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
-              title="Team & Access Governance"
-            >
-              <Users className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Team & Access</span>
-            </button>
-
-            {/* Company Playbook Trigger */}
-            <button
-              type="button"
-              onClick={() => setIsPlaybookOpen(true)}
-              className="px-2.5 py-1.5 rounded-md border border-[#DFB13B]/60 bg-[#2A251D] hover:bg-[#383024] text-xs font-mono font-bold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
-              title="Company Playbook Settings"
-            >
-              <Sliders className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Playbook</span>
-              <span className="text-[9px] bg-[#DFB13B] text-[#1E2022] px-1 py-0.2 rounded font-mono font-extrabold">
-                PRO
-              </span>
-            </button>
-          </div>
-        </div>
-      </header>
+      <NavigationHeader
+        selectedProject={selectedProject}
+        availableProjects={availableProjects}
+        onSelectProject={(proj) => {
+          setSelectedProject(proj);
+          setCurrency(proj.default_currency);
+        }}
+        activeRole={activeRole}
+        onRoleSwitch={handleRoleSwitch}
+        currency={currency}
+        onCurrencyChange={setCurrency}
+        authSession={authSession}
+        onUploadClick={() => fileInputRef.current?.click()}
+        onOpenExportModal={() => setIsExportModalOpen(true)}
+        onOpenHistoryDrawer={() => setIsHistoryDrawerOpen(true)}
+        onOpenTeamDrawer={() => setIsTeamDrawerOpen(true)}
+        onOpenPlaybookDrawer={() => setIsPlaybookOpen(true)}
+        fileInputRef={fileInputRef}
+        onFileUpload={handleFileUpload}
+        isSitePM={isSitePM}
+      />
 
       {/* Real-time Governance / Auth Notice Banner */}
       {authNotification && (
@@ -1623,9 +1545,59 @@ export default function ClauseGuardPage() {
         {/* =========================================================================
             4. SPLIT-WORKSPACE: LEFT 62% AUDIT FEED / SOV TABLE | RIGHT 38% PUSHBACK
         ========================================================================= */}
+        {/* Tablet/Mobile Segmented Switcher (< 1024px / lg) */}
+        <div className="lg:hidden sticky top-[53px] z-30 bg-[#F7F5F2]/95 backdrop-blur-md py-2 -mx-3.5 px-3.5 sm:-mx-5 sm:px-5 border-b border-[#E4DFD8] shadow-xs">
+          <div className="grid grid-cols-2 p-1 bg-stone-200/80 rounded-lg text-xs font-mono font-bold">
+            <button
+              type="button"
+              onClick={() => setMobileWorkspaceTab("findings")}
+              className={`py-2 px-3 rounded-md flex items-center justify-center gap-1.5 transition-all ${
+                mobileWorkspaceTab === "findings"
+                  ? "bg-[#1E2022] text-[#F7F5F2] shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <span className="truncate">
+                {activeModule === "pay_application" ? "SOV Draw Schedule" : "Audit Findings"}
+              </span>
+              <span
+                className={`px-1.5 py-0.2 rounded text-[10px] tabular-nums font-bold ${
+                  mobileWorkspaceTab === "findings"
+                    ? "bg-[#DFB13B] text-[#1E2022]"
+                    : "bg-stone-300 text-stone-700"
+                }`}
+              >
+                {activeModule === "pay_application"
+                  ? payAppAudit.line_item_variances?.length || 0
+                  : currentFindings.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileWorkspaceTab("rider")}
+              className={`py-2 px-3 rounded-md flex items-center justify-center gap-1.5 transition-all ${
+                mobileWorkspaceTab === "rider"
+                  ? "bg-[#1E2022] text-[#F7F5F2] shadow-sm"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <span className="truncate">Pushback CoPilot</span>
+              {totalAcceptedCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded text-[10px] tabular-nums font-bold bg-[#2E7D5B] text-white">
+                  {totalAcceptedCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
           {/* Left Column (62%): Clause Audit Feed OR SOV Table */}
-          <div className="lg:col-span-7 xl:col-span-7 space-y-3">
+          <div
+            className={`lg:col-span-7 xl:col-span-7 space-y-3 ${
+              mobileWorkspaceTab === "findings" ? "block" : "hidden lg:block"
+            }`}
+          >
             {isLoadingAudit ? (
               <div className="bg-white border border-[#E4DFD8] rounded-xl p-5 space-y-4 shadow-sm animate-pulse">
                 <div className="flex items-center justify-between border-b border-stone-100 pb-3">
@@ -1690,12 +1662,18 @@ export default function ClauseGuardPage() {
                 onEscalateToDirector={handleEscalateToDirector}
                 onUploadClick={() => fileInputRef.current?.click()}
                 isCleared={isAuditCleared}
+                onUpdateRedline={handleUpdateCustomRedline}
+                onResetRedline={handleResetCustomRedline}
               />
             )}
           </div>
 
           {/* Right Column (38%): Commercial Transmittal & Rider (Synced with key) */}
-          <div className="lg:col-span-5 xl:col-span-5 sticky top-16">
+          <div
+            className={`lg:col-span-5 xl:col-span-5 sticky top-16 ${
+              mobileWorkspaceTab === "rider" ? "block" : "hidden lg:block"
+            }`}
+          >
             <PushbackCoPilot
               key={`${selectedProject.id}-${currency}-${activeModule}-${isAuditCleared}`}
               initialDraft={currentAuditData.pushback_draft}

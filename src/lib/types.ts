@@ -59,6 +59,7 @@ export interface AuditFinding {
   policy_or_threshold_breached: string;
   recommended_action: string;
   suggested_redline?: string;
+  original_suggested_redline?: string;
   accepted?: boolean;
   financial_exposure?: number;
   exposure_rating?: 'LOW' | 'MEDIUM' | 'HIGH';
