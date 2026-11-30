@@ -2,7 +2,17 @@
 
 import React, { useState } from "react";
 import { PlaybookSettings, CurrencyCode, UserRole } from "@/lib/types";
-import { X, Sliders, Shield, RefreshCw, Check, Lock, RotateCcw } from "lucide-react";
+import { formatCurrencyValue } from "@/lib/constructionPresets";
+import {
+  X,
+  Sliders,
+  Shield,
+  RefreshCw,
+  Check,
+  Lock,
+  RotateCcw,
+  AlertCircle,
+} from "lucide-react";
 
 interface PlaybookDrawerProps {
   isOpen: boolean;
@@ -30,6 +40,7 @@ export function PlaybookDrawer({
   const [settings, setSettings] = useState<PlaybookSettings>(currentSettings);
   const [isSaved, setIsSaved] = useState<boolean>(false);
   const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [showRollbackConfirm, setShowRollbackConfirm] = useState<boolean>(false);
 
   // Sync external changes (such as backend hydration) if user has no unsaved edits
   React.useEffect(() => {
@@ -145,6 +156,45 @@ export function PlaybookDrawer({
 
           {/* Drawer Body */}
           <div className="flex-1 overflow-y-auto p-4 space-y-5 text-xs font-mono">
+            {/* Active Governance Thresholds Summary Card */}
+            <div className="p-3 bg-stone-50 border border-stone-200 rounded-lg space-y-2 text-[11px] font-mono shadow-xs">
+              <div className="flex items-center justify-between text-stone-700 font-bold uppercase tracking-wider text-[10px]">
+                <span className="flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-stone-600" />
+                  <span>Enforced Risk Thresholds</span>
+                </span>
+                <span className="text-[9px] px-1.5 py-0.2 rounded bg-stone-200 text-stone-800 font-bold">
+                  {contractStandard || "FIDIC"} • v{playbookVersion}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[10.5px] pt-1 border-t border-stone-200/80">
+                <div>
+                  <span className="text-stone-500 block text-[9.5px]">LD Max Cap:</span>
+                  <span className="font-bold text-charcoal-900">{settings.max_liquidated_damages_cap_pct}% of Contract</span>
+                </div>
+                <div>
+                  <span className="text-stone-500 block text-[9.5px]">Pay-if-Paid:</span>
+                  <span className={`font-bold ${settings.allow_pay_if_paid ? "text-amber-800" : "text-[#2E7D5B]"}`}>
+                    {settings.allow_pay_if_paid ? "Allowed (Non-Standard)" : "Strictly Prohibited"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-stone-500 block text-[9.5px]">OH&P Ceilings:</span>
+                  <span className="font-bold text-charcoal-900">{settings.standard_overhead_markup_pct}% OH / {settings.standard_profit_markup_pct}% Profit</span>
+                </div>
+                <div>
+                  <span className="text-stone-500 block text-[9.5px]">Retainage / Notice:</span>
+                  <span className="font-bold text-charcoal-900">{settings.standard_retention_pct}% / {settings.notice_window_days} Days</span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-stone-500 block text-[9.5px]">Insurance Minima:</span>
+                  <span className="font-bold text-charcoal-900">
+                    GL {formatCurrencyValue(settings.min_general_liability_per_occurrence, currency)} • Umbrella {formatCurrencyValue(settings.min_umbrella_liability, currency)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
             {/* 1. Liquidated Damages Cap */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
@@ -296,23 +346,61 @@ export function PlaybookDrawer({
           </div>
 
           {/* Version & Rollback Control */}
-          <div className="px-4 py-2 bg-stone-100 border-t border-stone-200 flex items-center justify-between text-xs font-mono text-stone-600">
-            <span className="flex items-center gap-1.5">
-              <span>Governance Version:</span>
-              <span className="px-1.5 py-0.5 rounded bg-charcoal-900 text-gold-400 font-bold">
-                v{playbookVersion}
-              </span>
-            </span>
-            {isDirector && playbookVersion > 1 && onRollbackVersion && (
-              <button
-                type="button"
-                onClick={() => onRollbackVersion(playbookVersion - 1)}
-                className="text-amber-800 hover:text-amber-950 font-semibold underline flex items-center gap-1 hover:bg-amber-100 px-1.5 py-0.5 rounded transition-colors"
-                title={`Roll back to Playbook v${playbookVersion - 1}`}
-              >
-                <RotateCcw className="w-3 h-3 text-amber-700" />
-                <span>Rollback to v{playbookVersion - 1}</span>
-              </button>
+          <div className="bg-stone-100 border-t border-stone-200">
+            {showRollbackConfirm ? (
+              <div className="p-3 bg-amber-50 border-b border-amber-200 space-y-2 text-xs font-mono">
+                <div className="font-bold text-amber-900 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Confirm Rollback to v{playbookVersion - 1}?</span>
+                </div>
+                <p className="text-[11px] text-amber-800 font-sans leading-relaxed">
+                  This will restore the prior active thresholds for <strong className="font-mono">{contractStandard || "FIDIC"}</strong> from the server governance ledger and re-score the contract.
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowRollbackConfirm(false);
+                      if (onRollbackVersion) onRollbackVersion(playbookVersion - 1);
+                    }}
+                    className="px-3 py-1 rounded bg-amber-800 hover:bg-amber-900 text-white font-mono text-[11px] font-bold transition-all shadow-xs"
+                  >
+                    Confirm Rollback to v{playbookVersion - 1}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRollbackConfirm(false)}
+                    className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-stone-50 text-stone-700 font-mono text-[11px] transition-all"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="px-4 py-2 flex items-center justify-between text-xs font-mono text-stone-600">
+                <span className="flex items-center gap-1.5">
+                  <span>Governance Version:</span>
+                  <span className="px-1.5 py-0.5 rounded bg-charcoal-900 text-gold-400 font-bold">
+                    v{playbookVersion}
+                  </span>
+                  {contractStandard && (
+                    <span className="text-[10px] text-stone-500 font-normal">
+                      ({contractStandard})
+                    </span>
+                  )}
+                </span>
+                {isDirector && playbookVersion > 1 && onRollbackVersion && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRollbackConfirm(true)}
+                    className="text-amber-800 hover:text-amber-950 font-semibold underline flex items-center gap-1 hover:bg-amber-100 px-1.5 py-0.5 rounded transition-colors"
+                    title={`Roll back to Playbook v${playbookVersion - 1}`}
+                  >
+                    <RotateCcw className="w-3 h-3 text-amber-700" />
+                    <span>Rollback to v{playbookVersion - 1}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

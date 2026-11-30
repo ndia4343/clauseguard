@@ -9,6 +9,7 @@ import { PushbackCoPilot } from "@/components/PushbackCoPilot";
 import { PlaybookDrawer } from "@/components/PlaybookDrawer";
 import { ExecutiveExportModal } from "@/components/ExecutiveExportModal";
 import { TeamAccessDrawer } from "@/components/TeamAccessDrawer";
+import { AuditHistoryDrawer } from "@/components/AuditHistoryDrawer";
 
 import {
   WorkflowModule,
@@ -43,6 +44,8 @@ import {
   RefreshCw,
   Users,
   RotateCcw,
+  FolderArchive,
+  AlertCircle,
 } from "lucide-react";
 
 import {
@@ -52,12 +55,10 @@ import {
   PDF_DOCX_BLOCKED_MESSAGE,
 } from "@/lib/uploadGuardrail";
 import { fetchPlaybookForStandard } from "@/lib/playbookService";
-
-function formatComplianceStatus(score: number): string {
-  if (score >= 90) return "Status: Low Commercial Risk";
-  if (score >= 75) return "Status: Moderate Commercial Risk";
-  return "Status: High Commercial Risk";
-}
+import {
+  calculateDynamicHoursSaved,
+  formatHonestComplianceRating,
+} from "@/lib/telemetryHelper";
 
 export default function ClauseGuardPage() {
   // Active User Role (RBAC)
@@ -266,6 +267,13 @@ export default function ClauseGuardPage() {
   // Async Audit Loading State
   const [isLoadingAudit, setIsLoadingAudit] = useState<boolean>(false);
   const [auditStatusMessage, setAuditStatusMessage] = useState<string | null>(null);
+  const [auditError, setAuditError] = useState<{
+    message: string;
+    canRetry: boolean;
+  } | null>(null);
+
+  // Audit History Vault Drawer State
+  const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState<boolean>(false);
 
   // Hidden File Input
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -575,6 +583,7 @@ export default function ClauseGuardPage() {
   const handleClearAudit = () => {
     setIsSamplePresetMode(false);
     setIsAuditCleared(true);
+    setAuditError(null);
 
     if (activeModule === "subcontract_tender") {
       setSubcontractAudit({
@@ -671,6 +680,7 @@ export default function ClauseGuardPage() {
   const handleSelectPreset = (preset: any) => {
     setIsSamplePresetMode(true);
     setIsAuditCleared(false);
+    setAuditError(null);
 
     if (activeModule === "subcontract_tender") {
       setSubcontractAudit(preset.initialAudit);
@@ -693,6 +703,7 @@ export default function ClauseGuardPage() {
     setIsLoadingAudit(true);
     setIsSamplePresetMode(false);
     setIsAuditCleared(false);
+    setAuditError(null);
     setAuditStatusMessage("Verifying commercial contract terms & rule compliance...");
 
     const textToAnalyze =
@@ -731,6 +742,11 @@ export default function ClauseGuardPage() {
           const data = await res.json();
           setPayAppAudit(data);
           setAuditStatusMessage("Pay App Schedule audit verified.");
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          const errMsg =
+            errData.detail || `Pay Application audit failed (HTTP ${res.status}).`;
+          setAuditError({ message: errMsg, canRetry: true });
         }
       } else {
         const res = await fetch("/api/audit/construction", {
@@ -763,14 +779,69 @@ export default function ClauseGuardPage() {
           else if (activeModule === "change_order") setChangeOrderAudit(data);
           else if (activeModule === "coi_compliance") setCoiAudit(data);
           setAuditStatusMessage("Commercial audit verified.");
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          const errMsg =
+            errData.detail || `Commercial contract audit failed (HTTP ${res.status}).`;
+          setAuditError({ message: errMsg, canRetry: true });
         }
       }
-    } catch {
-      setAuditStatusMessage("Loaded verified commercial audit data.");
+    } catch (err: any) {
+      setAuditError({
+        message: err.message || "Network error while connecting to commercial audit service.",
+        canRetry: true,
+      });
     } finally {
       setIsLoadingAudit(false);
       setTimeout(() => setAuditStatusMessage(null), 3000);
     }
+  };
+
+  // Load Past Audit from Vault History Drawer
+  const handleLoadAuditFromHistory = (loadedAudit: ConstructionAuditResponse) => {
+    setIsSamplePresetMode(false);
+    setIsAuditCleared(false);
+    setAuditError(null);
+
+    const docType = loadedAudit.doc_type as WorkflowModule;
+    if (
+      docType &&
+      ["subcontract_tender", "change_order", "coi_compliance", "pay_application"].includes(docType)
+    ) {
+      setActiveModule(docType);
+    }
+
+    if (docType === "subcontract_tender") {
+      setSubcontractAudit(loadedAudit);
+    } else if (docType === "change_order") {
+      setChangeOrderAudit(loadedAudit);
+    } else if (docType === "coi_compliance") {
+      setCoiAudit(loadedAudit);
+    } else if (docType === "pay_application") {
+      setPayAppAudit((prev) => ({
+        ...prev,
+        audit_id: loadedAudit.audit_id,
+        project_name: loadedAudit.project_reference,
+        currency: (loadedAudit.currency as CurrencyCode) || prev.currency,
+        contract_standard: loadedAudit.contract_standard || prev.contract_standard,
+      }));
+    }
+
+    if (loadedAudit.currency && CURRENCY_LIST.some((c) => c.code === loadedAudit.currency)) {
+      setCurrency(loadedAudit.currency as CurrencyCode);
+    }
+
+    const matchingProject = availableProjects.find(
+      (p) =>
+        p.name === loadedAudit.project_reference ||
+        p.contract_standard === loadedAudit.contract_standard
+    );
+    if (matchingProject) {
+      setSelectedProject(matchingProject);
+    }
+
+    setAuthNotification(`Loaded audit record ${loadedAudit.audit_id} for ${loadedAudit.project_reference}.`);
+    setTimeout(() => setAuthNotification(null), 4000);
   };
 
   const processUploadedFile = async (file: File) => {
@@ -1050,6 +1121,30 @@ export default function ClauseGuardPage() {
       ? payAppAudit.overbilled_amount || 25000
       : 0);
 
+  const activeDocText =
+    activeModule === "subcontract_tender"
+      ? subcontractDocText
+      : activeModule === "change_order"
+      ? changeOrderDocText
+      : activeModule === "coi_compliance"
+      ? coiDocText
+      : "";
+
+  const hasFindingsOrText =
+    currentFindings.length > 0 || Boolean(activeDocText && activeDocText.trim().length > 0);
+
+  const dynamicTelemetry = calculateDynamicHoursSaved(
+    currentFindings.length,
+    activeDocText ? activeDocText.length : 0,
+    isAuditCleared
+  );
+
+  const honestCompliance = formatHonestComplianceRating(
+    currentAuditData.overall_risk_score,
+    isAuditCleared,
+    hasFindingsOrText
+  );
+
   return (
     <div className="min-h-screen bg-alabaster text-[#1E2022] font-sans flex flex-col">
       {/* =========================================================================
@@ -1182,6 +1277,17 @@ export default function ClauseGuardPage() {
               <span>Export PDF</span>
             </button>
 
+            {/* Audit History Vault Trigger */}
+            <button
+              type="button"
+              onClick={() => setIsHistoryDrawerOpen(true)}
+              className="px-2.5 py-1.5 rounded-md border border-[#3A3D40] bg-[#282A2D] hover:bg-[#34373B] text-xs font-mono font-semibold text-[#F7F5F2] flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap"
+              title="Audit History & Saved Documents Vault"
+            >
+              <FolderArchive className="w-3.5 h-3.5 text-[#DFB13B]" />
+              <span>Audit History</span>
+            </button>
+
             {/* Team & Access Drawer Button */}
             <button
               type="button"
@@ -1281,11 +1387,13 @@ export default function ClauseGuardPage() {
               <span className="text-[10px] font-mono uppercase text-stone-500 font-semibold tracking-wider">
                 Compliance Rating
               </span>
-              <div className="text-xl sm:text-2xl font-bold font-mono text-[#1E2022] tracking-tight tabular-nums mt-0.5">
-                {currentAuditData.overall_risk_score}/100
+              <div
+                className={`text-xl sm:text-2xl font-bold font-mono tracking-tight tabular-nums mt-0.5 ${honestCompliance.badgeStyle}`}
+              >
+                {honestCompliance.scoreText}
               </div>
               <span className="text-[10px] text-stone-500 font-mono mt-0.5 font-medium">
-                {formatComplianceStatus(currentAuditData.overall_risk_score)}
+                {honestCompliance.statusText}
               </span>
             </div>
 
@@ -1295,10 +1403,10 @@ export default function ClauseGuardPage() {
                 Estimator Hours Saved
               </span>
               <div className="text-xl sm:text-2xl font-bold font-mono text-[#1E2022] tracking-tight tabular-nums mt-0.5">
-                4.5 hrs
+                {dynamicTelemetry.hoursSavedText}
               </div>
               <span className="text-[10px] text-stone-400 font-mono mt-0.5">
-                Commercial Benchmark
+                {dynamicTelemetry.subtext}
               </span>
             </div>
           </div>
@@ -1311,6 +1419,39 @@ export default function ClauseGuardPage() {
             />
           </div>
         </div>
+
+        {/* Persistent Inline Commercial Audit Error Alert */}
+        {auditError && (
+          <div className="p-3 rounded-lg bg-crimson-50 border border-crimson-200 text-xs font-mono text-crimson-900 flex items-center justify-between shadow-xs">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-crimson-700 shrink-0" />
+              <div>
+                <span className="font-bold">Commercial Audit Failed: </span>
+                <span>{auditError.message}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {auditError.canRetry && (
+                <button
+                  type="button"
+                  onClick={() => handleExecuteAudit()}
+                  className="px-2.5 py-1 rounded bg-crimson-700 hover:bg-crimson-800 text-white font-mono text-[11px] font-bold flex items-center gap-1 transition-all"
+                >
+                  <RefreshCw className="w-3 h-3 text-white" />
+                  <span>Retry Audit</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAuditError(null)}
+                className="text-crimson-700 hover:text-crimson-900 font-bold px-1.5 py-0.5 text-sm leading-none rounded hover:bg-crimson-100 transition-colors"
+                title="Dismiss error"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Audit Status / Running Notification */}
         {auditStatusMessage && (
@@ -1485,7 +1626,47 @@ export default function ClauseGuardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
           {/* Left Column (62%): Clause Audit Feed OR SOV Table */}
           <div className="lg:col-span-7 xl:col-span-7 space-y-3">
-            {activeModule === "pay_application" ? (
+            {isLoadingAudit ? (
+              <div className="bg-white border border-[#E4DFD8] rounded-xl p-5 space-y-4 shadow-sm animate-pulse">
+                <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-5 h-5 rounded bg-stone-200" />
+                    <div className="h-4 w-52 bg-stone-200 rounded" />
+                  </div>
+                  <div className="h-4 w-28 bg-stone-100 rounded" />
+                </div>
+                <div className="space-y-3">
+                  <div className="bg-stone-50/80 border border-stone-200/70 rounded-lg p-3.5 space-y-2">
+                    <div className="flex justify-between">
+                      <div className="h-3.5 w-1/3 bg-stone-200 rounded" />
+                      <div className="h-3.5 w-16 bg-stone-200 rounded" />
+                    </div>
+                    <div className="h-3 w-3/4 bg-stone-100 rounded" />
+                    <div className="h-3 w-1/2 bg-stone-100 rounded" />
+                  </div>
+                  <div className="bg-stone-50/80 border border-stone-200/70 rounded-lg p-3.5 space-y-2">
+                    <div className="flex justify-between">
+                      <div className="h-3.5 w-2/5 bg-stone-200 rounded" />
+                      <div className="h-3.5 w-16 bg-stone-200 rounded" />
+                    </div>
+                    <div className="h-3 w-2/3 bg-stone-100 rounded" />
+                    <div className="h-3 w-1/3 bg-stone-100 rounded" />
+                  </div>
+                  <div className="bg-stone-50/80 border border-stone-200/70 rounded-lg p-3.5 space-y-2">
+                    <div className="flex justify-between">
+                      <div className="h-3.5 w-1/4 bg-stone-200 rounded" />
+                      <div className="h-3.5 w-16 bg-stone-200 rounded" />
+                    </div>
+                    <div className="h-3 w-4/5 bg-stone-100 rounded" />
+                    <div className="h-3 w-2/5 bg-stone-100 rounded" />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono text-stone-400 pt-1">
+                  <span>Evaluating contract provisions against Company Playbook rules...</span>
+                  <RefreshCw className="w-3.5 h-3.5 text-[#DFB13B] animate-spin" />
+                </div>
+              </div>
+            ) : activeModule === "pay_application" ? (
               <SOVTable
                 payAppData={payAppAudit}
                 onWithholdItem={handleToggleWithholdItem}
@@ -1574,6 +1755,13 @@ export default function ClauseGuardPage() {
         module={activeModule}
         currency={currency}
         projectName={selectedProject.name}
+      />
+
+      <AuditHistoryDrawer
+        isOpen={isHistoryDrawerOpen}
+        onClose={() => setIsHistoryDrawerOpen(false)}
+        onLoadAudit={handleLoadAuditFromHistory}
+        activeRole={activeRole}
       />
     </div>
   );
