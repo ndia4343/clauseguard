@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ClauseGuard | Commercial & Fit-Out Contract Risk Control",
+  title: "ContractOps | Commercial & Fit-Out Contract Risk Control",
   description:
     "Everyday commercial risk and contract control engine for global commercial builders, interior fit-out studios, estimators, and quantity surveyors across FIDIC, JCT, NEC, AIA, and bespoke contracts.",
   keywords: [

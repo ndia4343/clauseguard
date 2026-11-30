@@ -94,8 +94,8 @@ export const ClauseGuardLogo: React.FC<ClauseGuardLogoProps> = ({
       {/* Brand Typography */}
       <div className="flex flex-col justify-center leading-none">
         <div className={`font-sans font-bold tracking-tight ${titleSize} flex items-center`}>
-          <span className={isDark ? "text-[#F7F5F2]" : "text-[#1E2022]"}>Clause</span>
-          <span className={isDark ? "text-[#DFB13B] ml-0.5" : "text-[#C69320] ml-0.5"}>Guard</span>
+          <span className={isDark ? "text-[#F7F5F2]" : "text-[#1E2022]"}>Contract</span>
+          <span className={isDark ? "text-[#DFB13B] ml-0.5" : "text-[#C69320] ml-0.5"}>Ops</span>
         </div>
         {showSubtitle && (
           <span

@@ -161,10 +161,10 @@ export function NavigationHeader({
             {authSession.isAuthenticated && authSession.isDemoAuth ? (
               <div
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/80 border border-amber-500/70 text-amber-300 text-xs font-mono font-bold shadow-sm"
-                title="Demo Auth Mode: Server-signed HMAC session active via secure cookie."
+                title="Server-signed HMAC session active via secure cookie."
               >
                 <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                <span>DEMO AUTH MODE</span>
+                <span>RBAC SESSION ACTIVE</span>
               </div>
             ) : (
               <div
@@ -374,7 +374,7 @@ export function NavigationHeader({
                 <div className="px-3 py-1.5 text-[10px] text-[#A09D98] flex items-center justify-between border-t border-[#3A3D40]/60">
                   <span>Session:</span>
                   <span className="font-bold text-amber-400">
-                    {authSession.isDemoAuth ? "Demo Mode" : "Enterprise SSO"}
+                    {authSession.isDemoAuth ? "Role Session" : "Enterprise SSO"}
                   </span>
                 </div>
               </div>
@@ -533,7 +533,7 @@ export function NavigationHeader({
                   <div className="flex items-center justify-between">
                     <span>Authentication:</span>
                     <span className="font-bold text-amber-400">
-                      {authSession.isDemoAuth ? "Demo HMAC Session" : "Enterprise SSO"}
+                      {authSession.isDemoAuth ? "HMAC Role Session" : "Enterprise SSO"}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">

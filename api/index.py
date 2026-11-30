@@ -48,6 +48,19 @@ except ImportError:
     )
 
 try:
+    from api.config import (
+        dispatch_make_transmittal_webhook,
+        get_make_transmittal_webhook_url,
+        validate_make_webhook_url,
+    )
+except ImportError:
+    from config import (
+        dispatch_make_transmittal_webhook,
+        get_make_transmittal_webhook_url,
+        validate_make_webhook_url,
+    )
+
+try:
     from api.evidence_integrity import (
         PageInfo,
         build_page_map_from_pages,
@@ -206,7 +219,7 @@ except Exception as _db_err:
 # FASTAPI APPLICATION INITIALIZATION
 # ==============================================================================
 app = FastAPI(
-    title="ClauseGuard Commercial Risk & Contract Control Engine",
+    title="ContractOps Commercial Risk & Contract Control Engine",
     description=(
         "Everyday commercial risk and contract control engine for global builders, "
         "main contractors, estimators, and quantity surveyors working across "
@@ -899,6 +912,8 @@ class SendBriefRequest(BaseModel):
     negotiation_action_items: List[str] = Field(default_factory=list)
     audit_id: Optional[str] = None
     subject: Optional[str] = None
+    body: Optional[str] = None
+    contract_standard: Optional[str] = None
     top_findings: Optional[List[Dict[str, Any]]] = None
 
     @field_validator("recipient_email")
@@ -919,6 +934,8 @@ class SendBriefResponse(BaseModel):
     recipient: str
     simulated: bool = False
     html_preview: Optional[str] = None
+    webhook_dispatched: bool = False
+    delivery_status: Optional[str] = None
 
 # ==============================================================================
 # FAISS & VECTOR RETRIEVAL HELPERS
@@ -2579,7 +2596,7 @@ async def audit_construction(
             # Segment contract into clauses, embed with gemini-embedding-001, search via FAISS / NumPy fallback
             rag_summary = retrieve_top_contract_clauses(text, api_key=gemini_key)
 
-            system_prompt = f"""You are ClauseGuard, an elite commercial construction contracts director and chief estimator.
+            system_prompt = f"""You are ContractOps, an elite commercial construction contracts director and chief estimator.
 Analyze the provided document for the workflow: {request.doc_type} under {standard} contract rules in {currency}.
 
 Evidence Integrity Rules (CRITICAL):
@@ -3103,9 +3120,9 @@ async def send_executive_brief(
             detail="Authentication required: Production dispatch requires an active authenticated session."
         )
 
+    audit = None
     if isinstance(auth_user, AuthenticatedUser):
         with session_scope() as session:
-            audit = None
             if request.audit_id:
                 audit = session.query(AuditRecord).filter(
                     AuditRecord.audit_id == request.audit_id,
@@ -3188,13 +3205,15 @@ async def send_executive_brief(
     safe_grade = html.escape(str(request.commercial_grade))
     safe_summary = html.escape(str(request.executive_summary))
 
+    brief_subject = request.subject or f"[ContractOps Audit Brief] - {request.project_name} Risk Assessment"
+
     html_content = f"""
     <!DOCTYPE html>
     <html>
     <body style="font-family: sans-serif; background-color: #f1f5f9; padding: 24px;">
         <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; border: 1px solid #cbd5e1; overflow: hidden;">
             <div style="background-color: #0f172a; padding: 20px 28px;">
-                <h1 style="color: #ffffff; margin: 0; font-size: 20px;">ClauseGuard Executive Risk Brief</h1>
+                <h1 style="color: #ffffff; margin: 0; font-size: 20px;">ContractOps Executive Risk Brief</h1>
                 <p style="color: #94a3b8; margin: 4px 0 0 0; font-size: 14px;">Project: {safe_project}</p>
             </div>
             <div style="padding: 20px 28px;">
@@ -3210,7 +3229,7 @@ async def send_executive_brief(
     </html>
     """
 
-    from_email = os.environ.get("RESEND_FROM_EMAIL", "ClauseGuard Alerts <onboarding@resend.dev>").strip()
+    from_email = os.environ.get("RESEND_FROM_EMAIL", "ContractOps Alerts <onboarding@resend.dev>").strip()
     if "\r" in from_email or "\n" in from_email:
         raise HTTPException(status_code=400, detail="Invalid RESEND_FROM_EMAIL: CRLF injection detected.")
 
@@ -3223,7 +3242,7 @@ async def send_executive_brief(
             r = resend.Emails.send({
                 "from": from_email,
                 "to": [request.recipient_email],
-                "subject": f"[ClauseGuard Audit Brief] - {request.project_name} Risk Assessment",
+                "subject": brief_subject,
                 "html": html_content
             })
             delivery_id = str(r.get("id", uuid.uuid4().hex))
@@ -3259,6 +3278,24 @@ async def send_executive_brief(
         simulated_flag = True
         msg = f"Executive risk brief generated in simulated dispatch mode for {request.recipient_email}."
 
+    # Make.com Outbound Webhook Integration
+    make_body = request.body or request.executive_summary
+    make_standard = request.contract_standard or (audit.contract_standard if audit else "AIA Document Series")
+    actor_role = auth_user.role if isinstance(auth_user, AuthenticatedUser) else "commercial_director"
+
+    make_payload = {
+        "recipient_email": request.recipient_email,
+        "subject": brief_subject,
+        "body": make_body,
+        "project_name": request.project_name,
+        "contract_standard": make_standard,
+        "dispatched_by_role": actor_role,
+        "audit_id": request.audit_id or (audit.audit_id if audit else None),
+        "dispatched_at": datetime.utcnow().isoformat(),
+    }
+
+    webhook_dispatched, delivery_status = await dispatch_make_transmittal_webhook(make_payload)
+
     if isinstance(auth_user, AuthenticatedUser):
         log_governance_audit_event(
             org_id=auth_user.org_id,
@@ -3271,7 +3308,9 @@ async def send_executive_brief(
                 "project_name": request.project_name,
                 "contract_risk_score": request.contract_risk_score,
                 "commercial_grade": request.commercial_grade,
-                "delivery_id": delivery_id
+                "delivery_id": delivery_id,
+                "webhook_dispatched": webhook_dispatched,
+                "delivery_status": delivery_status,
             }
         )
 
@@ -3281,7 +3320,9 @@ async def send_executive_brief(
         delivery_id=delivery_id,
         recipient=request.recipient_email,
         simulated=simulated_flag,
-        html_preview=html_content
+        html_preview=html_content,
+        webhook_dispatched=webhook_dispatched,
+        delivery_status=delivery_status,
     )
 
 @app.get("/api/rate-card/baseline")
@@ -3491,7 +3532,7 @@ async def health_check():
     """Health check endpoint exposing supported workflows and active engines."""
     return {
         "status": "OPERATIONAL",
-        "service": "ClauseGuard Commercial Construction Risk & Contract Control Engine",
+        "service": "ContractOps Commercial Construction Risk & Contract Control Engine",
         "supported_workflows": [
             "subcontract_tender",
             "change_order",
@@ -3511,6 +3552,7 @@ async def health_check():
         "gemini_embedding_model": GEMINI_EMBEDDING_MODEL,
         "gemini_api_configured": bool(os.environ.get("GEMINI_API_KEY")),
         "resend_api_configured": bool(os.environ.get("RESEND_API_KEY")),
+        "make_webhook_configured": bool(get_make_transmittal_webhook_url()),
         "auth_architecture": {
             "token_cryptography": "HMAC-SHA256",
             "server_verified_sessions": True,

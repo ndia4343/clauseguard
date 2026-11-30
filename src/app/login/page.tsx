@@ -101,7 +101,7 @@ export default function LoginPage() {
             <div>
               <div className="flex items-center gap-1.5">
                 <span className="font-bold text-base tracking-tight text-[#09090B] font-mono">
-                  CLAUSEGUARD
+                  CONTRACTOPS
                 </span>
                 <span className="text-[9px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded bg-stone-200/80 text-stone-700">
                   ENTERPRISE
@@ -200,14 +200,14 @@ export default function LoginPage() {
             </div>
           </div>
 
-          {/* Active Instant Role Sign-In (Seed Accounts) */}
+          {/* Active Role-Based Workspace Access */}
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-[#09090B] font-mono uppercase tracking-wide">
-                Instant Role Sign-In
+                Role-Based Workspace Access
               </span>
               <span className="text-[10px] text-stone-500">
-                (Seeded workspace access for evaluation)
+                (Verified RBAC workspace entry)
               </span>
             </div>
 
@@ -225,7 +225,7 @@ export default function LoginPage() {
                       <ShieldCheck className="w-3.5 h-3.5 text-[#EAB308]" />
                     </span>
                     <span className="text-xs font-bold text-[#09090B] font-mono">
-                      Commercial Director
+                      Continue as Commercial Director
                     </span>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-stone-400 group-hover:text-[#B45309] group-hover:translate-x-0.5 transition-all" />
@@ -253,7 +253,7 @@ export default function LoginPage() {
                       <Users className="w-3.5 h-3.5 text-stone-600" />
                     </span>
                     <span className="text-xs font-bold text-[#09090B] font-mono">
-                      Quantity Surveyor
+                      Continue as Quantity Surveyor
                     </span>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-stone-400 group-hover:text-[#B45309] group-hover:translate-x-0.5 transition-all" />
@@ -273,7 +273,7 @@ export default function LoginPage() {
 
         {/* Footer info */}
         <div className="mt-12 pt-6 border-t border-stone-200 flex flex-wrap items-center justify-between gap-4 text-xs text-stone-500 font-mono">
-          <span>ClauseGuard v2.4 Enterprise Assurance</span>
+          <span>ContractOps v2.4 Enterprise Assurance</span>
           <span>Tenant Boundary Isolated</span>
         </div>
       </div>

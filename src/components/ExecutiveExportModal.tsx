@@ -89,7 +89,7 @@ export function ExecutiveExportModal({
 
             <div className="text-right text-xs font-mono space-y-0.5">
               <div className="font-bold text-charcoal-900">
-                AUDIT ID: {auditData.audit_id || "CG-2026-EXP"}
+                AUDIT ID: {auditData.audit_id || "CO-2026-EXP"}
               </div>
               <div className="text-stone-500">
                 Date: {new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}

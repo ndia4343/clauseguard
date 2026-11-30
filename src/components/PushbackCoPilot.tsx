@@ -27,6 +27,7 @@ interface PushbackCoPilotProps {
   module: WorkflowModule;
   currency: CurrencyCode | string;
   projectName: string;
+  contractStandard?: string;
   withheldItems?: string[];
   overbilledAmount?: number;
   onDispatchEmail?: (email: { recipient: string; subject: string; body: string }) => void;
@@ -73,7 +74,7 @@ function buildGeneratedDraft(
   if (isCleared || (findings.length === 0 && (!overbilledAmount || overbilledAmount === 0))) {
     return {
       subject: "Awaiting Document or Preset Selection",
-      bodyText: "Upload a document or select a sample preset to generate a commercial transmittal",
+      bodyText: "Upload a document or select a contract template to generate a commercial transmittal",
     };
   }
 
@@ -167,6 +168,7 @@ export function PushbackCoPilot({
   module,
   currency,
   projectName,
+  contractStandard = "AIA",
   withheldItems = [],
   overbilledAmount = 0,
   onDispatchEmail,
@@ -287,6 +289,8 @@ export function PushbackCoPilot({
           project_name: projectName,
           recipient_email: trimmedEmail,
           subject: subject,
+          body: bodyText,
+          contract_standard: contractStandard || "AIA",
           executive_summary: bodyText.slice(0, 300),
           risk_grade: "B+",
           top_findings: acceptedFindings.map((f) => ({
@@ -298,7 +302,14 @@ export function PushbackCoPilot({
       });
 
       if (response.ok) {
-        setDispatchStatus(`Transmittal dispatched successfully to ${trimmedEmail}.`);
+        const data = await response.json().catch(() => null);
+        if (data?.webhook_dispatched) {
+          setDispatchStatus("Dispatched via Email Webhook");
+        } else {
+          setDispatchStatus(
+            data?.delivery_status || "Logged to Governance Trail (Email Webhook Not Configured)"
+          );
+        }
       } else if (response.status === 403) {
         const err = await response.json().catch(() => ({}));
         setDispatchStatus(
@@ -568,7 +579,7 @@ export function PushbackCoPilot({
           }`}
           title={
             isCleared
-              ? "Upload a document or select a sample preset first"
+              ? "Upload a document or select a contract template first"
               : isDispatchLocked
               ? `${gatedAwaitingCount} Critical/High provision(s) await Commercial Director authorization`
               : `Dispatch formal qualifications transmittal to ${recipientEmail}`

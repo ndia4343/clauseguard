@@ -1,4 +1,4 @@
-# ClauseGuard
+# ContractOps
 
 **Agentic RAG & Commercial Governance-as-a-Service (GaaS) Platform** for **Commercial Construction, Builders, Interior Designers, and Real Estate Developers & Agencies**.
 
@@ -8,12 +8,12 @@
 
 ## Part 1: Commercial & Client Overview
 
-### What Problem ClauseGuard Solves
+### What Problem ContractOps Solves
 Construction builders, interior design studios, and real estate teams lose profit margin in three predictable places: one-sided contracts signed under deadline pressure, unverified variation markups during execution, and front-loaded payment applications released without valid lien waivers.
 
-Generic chat tools give inconsistent answers in an open text box and cannot enforce company rules or check payment schedule math. ClauseGuard combines **Agentic RAG contract retrieval** with a **locked Company Playbook**, **DuckDB SQL payment audits**, and **Director-level sign-off governance**.
+Generic chat tools give inconsistent answers in an open text box and cannot enforce company rules or check payment schedule math. ContractOps combines **Agentic RAG contract retrieval** with a **locked Company Playbook**, **DuckDB SQL payment audits**, and **Director-level sign-off governance**.
 
-### Who Uses ClauseGuard
+### Who Uses ContractOps
 
 - **General Contractors & Builders:** Audits subcontractor tenders before signing, catches *pay-if-paid* traps and uncapped liquidated damages, and verifies monthly AIA G702/G703 payment applications.
 - **Interior Designers & Fit-Out Studios:** Reviews joinery, MEP, and FF&E vendor agreements, controls client design-revision variation markups, and verifies building-management insurance certificates (COIs) before site mobilization.
@@ -60,7 +60,7 @@ flowchart TD
     User["Commercial Director / QS / Designer / Site PM"] -->|Browser HTTPS| NextApp
 
     subgraph VercelNext["Next.js App Router (Unified Domain)"]
-        NextApp["ClauseGuard Commercial Control UI"]
+        NextApp["ContractOps Commercial Control UI"]
         NextApp --> Mod1["4-Module Audit & Redline Workspace"]
         NextApp --> Mod2["DuckDB SOV & Rate Card Matrix"]
         NextApp --> Mod3["Director Sign-Off & Commercial Transmittal"]
@@ -135,7 +135,7 @@ Configure your keys:
 ```env
 GEMINI_API_KEY=AIzaSy...
 RESEND_API_KEY=re_...
-RESEND_FROM_EMAIL=ClauseGuard Alerts <onboarding@resend.dev>
+RESEND_FROM_EMAIL=ContractOps Alerts <onboarding@resend.dev>
 DUCKDB_PATH=/tmp/clauseguard_rates.duckdb
 ```
 

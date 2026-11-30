@@ -1465,13 +1465,13 @@ export default function ClauseGuardPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 px-0.5">
             <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
               <span className="text-[10px] uppercase text-stone-400 font-semibold mr-0.5">
-                Sample Presets:
+                Standard Contract Templates:
               </span>
 
               {isSamplePresetMode && !isAuditCleared && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#FCF6E3] border border-[#E5C87A] text-[#8C6510]">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#C69320]" />
-                  Sample Preset Mode — Upload your own document anytime
+                  Template Mode — Upload any .pdf, .docx, or .txt contract anytime
                 </span>
               )}
 
@@ -1541,7 +1541,7 @@ export default function ClauseGuardPage() {
                 type="button"
                 onClick={handleClearAudit}
                 className="text-[11px] font-mono px-2.5 py-1 rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 flex items-center gap-1.5 transition-all shadow-xs"
-                title="Clear sample preset data to open a blank document upload dropzone"
+                title="Clear template data to open a blank document upload dropzone"
               >
                 <RotateCcw className="w-3 h-3 text-stone-400" />
                 <span>Clear / New Audit</span>
@@ -1701,6 +1701,7 @@ export default function ClauseGuardPage() {
               module={activeModule}
               currency={currency}
               projectName={selectedProject.name}
+              contractStandard={selectedProject.contract_standard || currentAuditData.contract_standard}
               withheldItems={withheldSOVItems}
               overbilledAmount={
                 activeModule === "pay_application" && !isAuditCleared
