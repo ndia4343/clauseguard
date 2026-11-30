@@ -532,8 +532,9 @@ def test_vercel_simulation_routes_to_temp_directory_and_cleans_up(monkeypatch, t
     org_id = f"org_vercel_{uuid.uuid4().hex[:6]}"
     _, token = create_actor(org_id, "commercial_director")
 
-    # Upload test PDF to document vault
-    pdf_content = b"%PDF-1.4\n1 0 obj\n<< /Title (Vercel Test Document) >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF"
+    # Upload genuine test PDF to document vault
+    from tests.test_security_hardening import make_valid_pdf
+    pdf_content = make_valid_pdf()
     res = client.post(
         "/api/tenant/documents",
         files={"file": ("vercel_contract.pdf", pdf_content, "application/pdf")},

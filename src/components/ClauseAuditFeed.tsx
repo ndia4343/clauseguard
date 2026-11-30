@@ -28,6 +28,7 @@ import {
   X,
   Filter,
 } from "lucide-react";
+import { SafeRedlineView } from "./SafeRedlineView";
 
 interface ClauseAuditFeedProps {
   auditData: ConstructionAuditResponse;
@@ -39,6 +40,7 @@ interface ClauseAuditFeedProps {
   onDirectorSignOff?: (findingId: string) => void;
   onEscalateToDirector?: (findingId: string) => void;
   onUploadClick?: () => void;
+  onFileDrop?: (file: File) => void;
   isCleared?: boolean;
   onUpdateRedline?: (findingId: string, customRedline: string) => void;
   onResetRedline?: (findingId: string) => void;
@@ -67,41 +69,6 @@ function formatHouseRule(rule?: string): string | null {
   return rule.replace(/Violates Company Playbook:\s*/i, "House Rule Breach: ");
 }
 
-function renderVisualRedlineHtml(redlineText?: string): string {
-  if (!redlineText) return "";
-
-  let cleaned = redlineText;
-
-  if (cleaned.includes("STRIKE:") || cleaned.includes("INSERT:")) {
-    const strikeMatch = cleaned.match(/STRIKE:\s*['"]?([\s\S]*?)['"]?(?=\s*INSERT:|\s*$)/i);
-    const insertMatch = cleaned.match(/INSERT:\s*['"]?([\s\S]*?)['"]?(?=\s*STRIKE:|\s*$)/i);
-
-    const strikeText = strikeMatch ? strikeMatch[1].trim() : "";
-    const insertText = insertMatch ? insertMatch[1].trim() : "";
-
-    let parts = [];
-    if (strikeText) {
-      parts.push(`<del class="bg-[#FDF2F2] text-[#C83E3B] line-through px-1 rounded font-medium">${strikeText}</del>`);
-    }
-    if (insertText) {
-      parts.push(`<ins class="bg-[#F1F8F5] text-[#2E7D5B] no-underline font-medium px-1 rounded">${insertText}</ins>`);
-    }
-    return parts.join(" ");
-  }
-
-  cleaned = cleaned
-    .replace(
-      /<del>(.*?)<\/del>/g,
-      '<del class="bg-[#FDF2F2] text-[#C83E3B] line-through px-1 rounded font-medium">$1</del>'
-    )
-    .replace(
-      /<ins>(.*?)<\/ins>/g,
-      '<ins class="bg-[#F1F8F5] text-[#2E7D5B] no-underline font-medium px-1 rounded">$1</ins>'
-    );
-
-  return cleaned;
-}
-
 export function ClauseAuditFeed({
   auditData,
   module,
@@ -112,6 +79,7 @@ export function ClauseAuditFeed({
   onDirectorSignOff,
   onEscalateToDirector,
   onUploadClick,
+  onFileDrop,
   isCleared = false,
   onUpdateRedline,
   onResetRedline,
@@ -448,6 +416,18 @@ export function ClauseAuditFeed({
         {findings.length === 0 || isCleared ? (
           <div
             onClick={() => onUploadClick && onUploadClick()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const droppedFile = e.dataTransfer?.files?.[0];
+              if (droppedFile && onFileDrop) {
+                onFileDrop(droppedFile);
+              }
+            }}
             className="bg-white border-2 border-dashed border-[#DFB13B]/60 hover:border-[#DFB13B] rounded-xl p-8 text-center transition-all cursor-pointer group bg-[#FCF6E3]/20 hover:bg-[#FCF6E3]/40 shadow-xs"
           >
             <div className="w-12 h-12 rounded-full bg-[#FCF6E3] border border-[#E5C87A] flex items-center justify-center mx-auto mb-3 text-[#C69320] group-hover:scale-105 transition-transform">
@@ -457,11 +437,11 @@ export function ClauseAuditFeed({
               Document Audit Queue Cleared
             </h3>
             <p className="text-xs text-stone-500 max-w-md mx-auto mt-1 leading-relaxed">
-              Drop .TXT contract file here, or pick a Sample Preset above
+              Drop PDF, DOCX, or TXT contract file here, or pick a Sample Preset above
             </p>
             <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1E2022] text-[#F7F5F2] hover:bg-[#2A2D30] hover:border-[#DFB13B] border border-[#1E2022] text-xs font-mono font-semibold shadow-sm transition-all">
               <Upload className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Select .TXT Document to Scan</span>
+              <span>Select Document to Scan (.pdf, .docx, .txt)</span>
             </div>
           </div>
         ) : filteredFindings.length === 0 ? (
@@ -496,7 +476,6 @@ export function ClauseAuditFeed({
             const isEscalated = !!finding.escalated_at;
 
             const houseRule = formatHouseRule(finding.policy_or_threshold_breached);
-            const redlineHtml = renderVisualRedlineHtml(finding.suggested_redline);
 
             return (
               <div
@@ -779,10 +758,7 @@ export function ClauseAuditFeed({
                             )}
                           </div>
                         </div>
-                        <div
-                          dangerouslySetInnerHTML={{ __html: redlineHtml }}
-                          className="leading-normal"
-                        />
+                        <SafeRedlineView redlineText={finding.suggested_redline} />
                       </div>
                     )
                   )}

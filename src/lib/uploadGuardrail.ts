@@ -2,15 +2,13 @@
  * Upload Guardrail & Text Extraction Validator
  * 
  * Enforces security & architectural guardrails for contract uploads:
- * 1. Blocks binary PDF/DOCX files from browser readAsText() corruption with a clear message.
- * 2. Safely reads UTF-8 text from .txt and .csv files.
- * 3. Handles Pay Application schedule files without silently submitting stale data.
+ * 1. Validates supported formats (.pdf, .docx, .txt, .csv) and rejects legacy .doc or unsafe binaries.
+ * 2. Uploads binary PDF/DOCX to server vault (POST /api/tenant/documents) for hardened server-side text extraction.
+ * 3. Safely reads UTF-8 text from local .txt and .csv files.
+ * 4. Handles Pay Application schedule files without silently submitting stale data.
  */
 
 import { SOVLineItem } from "./types";
-
-export const PDF_DOCX_BLOCKED_MESSAGE =
-  "PDF/DOCX text extraction is not available yet. Upload a TXT file or paste your contract text.";
 
 export interface FileValidationResult {
   allowed: boolean;
@@ -19,8 +17,18 @@ export interface FileValidationResult {
   fileExtension: string;
 }
 
+export interface DocumentExtractionResult {
+  success: boolean;
+  text?: string;
+  docId?: string;
+  filename?: string;
+  sha256?: string;
+  error?: string;
+}
+
 /**
- * Validates file extension and MIME type before any reading occurs.
+ * Validates file extension and MIME type before reading occurs.
+ * Allows .pdf and .docx to be sent to backend extraction vault.
  * Strictly prevents readAsText() execution on binary files.
  */
 export function validateUploadFile(file: File): FileValidationResult {
@@ -29,24 +37,29 @@ export function validateUploadFile(file: File): FileValidationResult {
 
   if (ext === ".pdf" || file.type === "application/pdf") {
     return {
-      allowed: false,
+      allowed: true,
       isPdfOrDocx: true,
-      errorMessage: PDF_DOCX_BLOCKED_MESSAGE,
       fileExtension: ".pdf",
     };
   }
 
   if (
     ext === ".docx" ||
-    ext === ".doc" ||
-    file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-    file.type === "application/msword"
+    file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   ) {
+    return {
+      allowed: true,
+      isPdfOrDocx: true,
+      fileExtension: ".docx",
+    };
+  }
+
+  if (ext === ".doc" || file.type === "application/msword") {
     return {
       allowed: false,
       isPdfOrDocx: true,
-      errorMessage: PDF_DOCX_BLOCKED_MESSAGE,
-      fileExtension: ext || ".docx",
+      errorMessage: "Legacy binary .doc format is not supported. Please save as .docx or .pdf before uploading.",
+      fileExtension: ".doc",
     };
   }
 
@@ -58,13 +71,57 @@ export function validateUploadFile(file: File): FileValidationResult {
     };
   }
 
-  // Other unsupported formats (images, binaries)
+  // Other unsupported formats (executables, archives, images)
   return {
     allowed: false,
     isPdfOrDocx: false,
-    errorMessage: `File type '${ext || "unknown"}' is not supported. Please upload a TXT contract file.`,
+    errorMessage: `File type '${ext || "unknown"}' is not supported. Please upload a PDF, DOCX, or TXT contract file.`,
     fileExtension: ext,
   };
+}
+
+/**
+ * Uploads a binary contract document (.pdf, .docx) to the server-side vault (POST /api/tenant/documents),
+ * performing magic-byte validation, XXE scanning, archive safety checks, and server-side text extraction.
+ */
+export async function uploadAndExtractDocument(
+  file: File,
+  docType: string = "subcontract_tender"
+): Promise<DocumentExtractionResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("doc_type", docType);
+
+  try {
+    const res = await fetch("/api/tenant/documents", {
+      method: "POST",
+      body: formData,
+      credentials: "include",
+    });
+
+    const data = await res.json().catch(() => null);
+
+    if (!res.ok) {
+      const errDetail =
+        (data && typeof data.detail === "string" && data.detail) ||
+        (data && typeof data.error === "string" && data.error) ||
+        `Server extraction failed with status ${res.status}`;
+      return { success: false, error: errDetail };
+    }
+
+    return {
+      success: true,
+      text: data.extracted_text || "",
+      docId: data.doc_id,
+      filename: data.filename,
+      sha256: data.sha256,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err.message || "Network error while uploading document to extraction vault.",
+    };
+  }
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   Shield,
   Layers,
   Sparkles,
+  LogOut,
 } from "lucide-react";
 
 export interface NavigationHeaderProps {
@@ -60,7 +61,31 @@ export function NavigationHeader({
 }: NavigationHeaderProps) {
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
+  const [isSigningOut, setIsSigningOut] = useState<boolean>(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const handleSignOut = async () => {
+    setIsSigningOut(true);
+    setSignOutError(null);
+    try {
+      const res = await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "include",
+      });
+      if (res.ok) {
+        window.location.href = "/login";
+      } else {
+        const errData = await res.json().catch(() => null);
+        const msg = errData?.detail || `Logout failed with status ${res.status}`;
+        setSignOutError(msg);
+        setIsSigningOut(false);
+      }
+    } catch (err: any) {
+      setSignOutError(err.message || "Failed to contact authentication server for sign-out.");
+      setIsSigningOut(false);
+    }
+  };
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -326,9 +351,27 @@ export function NavigationHeader({
                     <Users className="w-3.5 h-3.5 text-[#DFB13B]" />
                     <span>Team & Access Control</span>
                   </button>
+
+                  <div className="pt-1 border-t border-[#3A3D40]">
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
+                      disabled={isSigningOut}
+                      className="w-full text-left px-3 py-2 text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 flex items-center gap-2 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{isSigningOut ? "Signing Out..." : "Sign Out"}</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="px-3 py-1.5 text-[10px] text-[#A09D98] flex items-center justify-between">
+                {signOutError && (
+                  <div className="px-3 py-1 bg-rose-950/80 text-rose-300 text-[10px] border-t border-rose-900 leading-tight">
+                    {signOutError}
+                  </div>
+                )}
+
+                <div className="px-3 py-1.5 text-[10px] text-[#A09D98] flex items-center justify-between border-t border-[#3A3D40]/60">
                   <span>Session:</span>
                   <span className="font-bold text-amber-400">
                     {authSession.isDemoAuth ? "Demo Mode" : "Enterprise SSO"}
@@ -467,7 +510,23 @@ export function NavigationHeader({
                     <Users className="w-4 h-4 text-[#DFB13B]" />
                     <span className="font-semibold">Team & Site Access</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={isSigningOut}
+                    className="w-full text-left px-3 py-2.5 rounded-lg border border-rose-900/60 bg-rose-950/20 hover:bg-rose-950/40 text-rose-400 flex items-center gap-2 transition-colors"
+                  >
+                    <LogOut className="w-4 h-4 text-rose-400" />
+                    <span className="font-semibold">{isSigningOut ? "Signing Out..." : "Sign Out"}</span>
+                  </button>
                 </div>
+
+                {signOutError && (
+                  <div className="p-2.5 rounded-md bg-rose-950/80 text-rose-300 text-[10px] border border-rose-900 leading-tight">
+                    {signOutError}
+                  </div>
+                )}
 
                 {/* Session Mode Info */}
                 <div className="pt-2 border-t border-[#2C2E30] text-[10px] text-[#A09D98] space-y-1">

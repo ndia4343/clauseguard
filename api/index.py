@@ -23,6 +23,7 @@ try:
         get_allowed_origin_regex,
         get_gemini_model,
         validate_uploaded_file,
+        _validate_zip_archive_safety,
         PayloadTooLargeError,
         UnsupportedMediaTypeError,
         CorruptedFileError,
@@ -37,6 +38,7 @@ except ImportError:
         get_allowed_origin_regex,
         get_gemini_model,
         validate_uploaded_file,
+        _validate_zip_archive_safety,
         PayloadTooLargeError,
         UnsupportedMediaTypeError,
         CorruptedFileError,
@@ -2753,6 +2755,119 @@ async def negotiate_redline_endpoint(request: NegotiateRedlineRequest):
         raise HTTPException(status_code=500, detail=f"Redline generation error: {sanitize_error_detail(e)}")
 
 # ==============================================================================
+# SECURE DOCUMENT TEXT EXTRACTION
+# ==============================================================================
+MAX_EXTRACTED_CHARS = 500_000
+
+def extract_document_text(contents: bytes, ext: str, max_chars: int = MAX_EXTRACTED_CHARS) -> str:
+    """
+    Safely extracts plain text from validated document bytes (.pdf, .docx, .txt, .csv).
+    Guarantees:
+    - Encrypted PDF documents are rejected with HTTP 400.
+    - Corrupted PDF/DOCX documents raise CorruptedFileError (HTTP 400).
+    - Scanned/image-only PDFs (no extractable text) return HTTP 422 with honest error (no OCR claims).
+    - DOCX files are checked for zip safety, word/document.xml presence, XML size limits (20MB),
+      and XXE payloads (rejects <!DOCTYPE and <!ENTITY with CorruptedFileError).
+    - Empty DOCX files return HTTP 422.
+    - Text documents (.txt, .csv) are decoded with UTF-8 / Latin-1 fallback. Empty files return HTTP 422.
+    - Non-text formats (.xlsx) return empty string without error.
+    - Extracted character count is strictly enforced (PayloadTooLargeError / HTTP 413 if > max_chars).
+    """
+    clean_ext = ext.lower().strip()
+    extracted_text = ""
+
+    if clean_ext == ".pdf":
+        try:
+            import pypdf
+            pdf_reader = pypdf.PdfReader(io.BytesIO(contents))
+        except Exception as e:
+            raise CorruptedFileError(f"Corrupted PDF file: unable to parse PDF structure: {sanitize_error_detail(e)}")
+
+        if getattr(pdf_reader, "is_encrypted", False):
+            raise HTTPException(
+                status_code=400,
+                detail="Encrypted PDF documents are not supported. Please remove password protection."
+            )
+
+        try:
+            page_texts = []
+            for page in pdf_reader.pages:
+                text = page.extract_text() or ""
+                page_texts.append(text)
+            extracted_text = "\n\n".join(page_texts).strip()
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise CorruptedFileError(f"PDF parsing error: {sanitize_error_detail(e)}")
+
+        if not extracted_text:
+            raise HTTPException(
+                status_code=422,
+                detail="Scanned or image-only PDF detected. OCR is not supported; please upload a text-based PDF, DOCX, or TXT file."
+            )
+
+    elif clean_ext == ".docx":
+        try:
+            import xml.etree.ElementTree as ET
+            with zipfile.ZipFile(io.BytesIO(contents)) as z:
+                _validate_zip_archive_safety(z)
+                if "word/document.xml" not in z.namelist():
+                    raise UnsupportedMediaTypeError("Invalid DOCX file: missing required 'word/document.xml'.")
+                info = z.getinfo("word/document.xml")
+                if info.file_size > 20 * 1024 * 1024:
+                    raise PayloadTooLargeError("DOCX document XML exceeds maximum permissible size of 20 MB.")
+                xml_content = z.read("word/document.xml")
+                if b"<!DOCTYPE" in xml_content or b"<!ENTITY" in xml_content:
+                    raise CorruptedFileError("DOCX XML contains disallowed external entities or DOCTYPE declarations.")
+                tree = ET.fromstring(xml_content)
+                paragraphs = []
+                for elem in tree.iter():
+                    if elem.tag.endswith('}p') or elem.tag == 'p':
+                        p_text = "".join(elem.itertext()).strip()
+                        if p_text:
+                            paragraphs.append(p_text)
+                extracted_text = "\n\n".join(paragraphs).strip()
+        except (PayloadTooLargeError, UnsupportedMediaTypeError, CorruptedFileError, HTTPException):
+            raise
+        except zipfile.BadZipFile:
+            raise CorruptedFileError("Corrupted DOCX file: unable to read ZIP archive structure.")
+        except ET.ParseError as e:
+            raise CorruptedFileError(f"Corrupted DOCX XML structure: {sanitize_error_detail(e)}")
+        except Exception as e:
+            raise CorruptedFileError(f"DOCX extraction error: {sanitize_error_detail(e)}")
+
+        if not extracted_text:
+            raise HTTPException(
+                status_code=422,
+                detail="DOCX file contains no readable text paragraphs."
+            )
+
+    elif clean_ext in [".txt", ".csv"]:
+        try:
+            extracted_text = contents.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            extracted_text = contents.decode("latin-1", errors="replace").strip()
+
+        if not extracted_text:
+            raise HTTPException(
+                status_code=422,
+                detail="Text document contains no readable text content."
+            )
+
+    elif clean_ext == ".xlsx":
+        extracted_text = ""
+
+    else:
+        raise UnsupportedMediaTypeError(f"Document type '{clean_ext}' cannot be parsed for contract text.")
+
+    if len(extracted_text) > max_chars:
+        raise PayloadTooLargeError(
+            f"Extracted document text length ({len(extracted_text):,} characters) exceeds maximum safety limit of {max_chars:,} characters."
+        )
+
+    return extracted_text
+
+# ==============================================================================
 # LEGACY ENDPOINTS (FOR BACKWARD COMPATIBILITY)
 # ==============================================================================
 @app.post("/api/audit-contract", response_model=ContractAuditResponse)
@@ -2769,44 +2884,8 @@ async def audit_contract(
         contents = await file.read()
         validation = validate_uploaded_file(contents, file.filename)
         ext = validation["extension"]
-        if ext == ".pdf":
-            try:
-                import pypdf
-                pdf_reader = pypdf.PdfReader(io.BytesIO(contents))
-                total_pages = len(pdf_reader.pages)
-                page_texts = [p.extract_text() or "" for p in pdf_reader.pages]
-                extracted_text = "\n\n".join(page_texts)
-            except Exception as e:
-                raise CorruptedFileError(f"PDF parsing error: {sanitize_error_detail(e)}")
-        elif ext == ".docx":
-            try:
-                import xml.etree.ElementTree as ET
-                with zipfile.ZipFile(io.BytesIO(contents)) as z:
-                    info = z.getinfo("word/document.xml")
-                    if info.file_size > 20 * 1024 * 1024:
-                        raise PayloadTooLargeError("DOCX document XML exceeds maximum permissible size of 20 MB.")
-                    xml_content = z.read("word/document.xml")
-                    if b"<!DOCTYPE" in xml_content or b"<!ENTITY" in xml_content:
-                        raise CorruptedFileError("DOCX XML contains disallowed external entities or DOCTYPE declarations.")
-                    tree = ET.fromstring(xml_content)
-                    paragraphs = []
-                    for elem in tree.iter():
-                        if elem.tag.endswith('}p') or elem.tag == 'p':
-                            p_text = "".join(elem.itertext()).strip()
-                            if p_text:
-                                paragraphs.append(p_text)
-                    extracted_text = "\n\n".join(paragraphs)
-                    total_pages = max(1, len(extracted_text) // 2500)
-            except Exception as e:
-                raise CorruptedFileError(f"DOCX parsing error: {sanitize_error_detail(e)}")
-        elif ext in [".txt", ".csv"]:
-            try:
-                extracted_text = contents.decode("utf-8")
-            except UnicodeDecodeError:
-                extracted_text = contents.decode("latin-1", errors="replace")
-            total_pages = max(1, len(extracted_text) // 2500)
-        else:
-            raise UnsupportedMediaTypeError(f"Document type '{ext}' cannot be parsed for contract text.")
+        extracted_text = extract_document_text(contents, ext)
+        total_pages = max(1, len(extracted_text) // 2500)
     elif contract_text_override and len(contract_text_override.strip()) > 50:
         if "\x00" in contract_text_override:
             raise HTTPException(status_code=400, detail="Invalid contract text: binary null bytes detected.")
@@ -3342,13 +3421,18 @@ async def upload_tenant_document_endpoint(
 ):
     """
     Uploads and validates a document into the private tenant-isolated secure vault.
-    Validates magic bytes, file signature, and size limits before storage.
+    Validates magic bytes, file signature, and size limits before storage,
+    and extracts text for supported contract formats (.pdf, .docx, .txt, .csv).
     """
     if not tenant_context:
         raise HTTPException(status_code=401, detail="X-Tenant-Org-ID header required.")
 
     contents = await file.read()
     validation = validate_uploaded_file(contents, file.filename)
+    ext = validation["extension"]
+
+    # Extract text from supported formats
+    extracted_text = extract_document_text(contents, ext)
 
     doc = save_customer_document(
         context=tenant_context,
@@ -3365,7 +3449,8 @@ async def upload_tenant_document_endpoint(
         "file_size_bytes": doc.file_size_bytes,
         "sha256": doc.sha256_hash,
         "detected_mime_type": validation["detected_mime_type"],
-        "created_at": doc.created_at.isoformat() if doc.created_at else None
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "extracted_text": extracted_text,
     }
 
 @app.get("/api/tenant/documents/{doc_id}")

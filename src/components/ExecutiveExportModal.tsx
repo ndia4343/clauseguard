@@ -9,6 +9,7 @@ import {
 } from "@/lib/types";
 import { ClauseGuardLogo } from "./ClauseGuardLogo";
 import { formatCurrencyValue } from "@/lib/constructionPresets";
+import { SafeRedlineView } from "./SafeRedlineView";
 import { Printer, X } from "lucide-react";
 
 interface ExecutiveExportModalProps {
@@ -19,33 +20,6 @@ interface ExecutiveExportModalProps {
   module: WorkflowModule;
   currency: CurrencyCode | string;
   projectName: string;
-}
-
-function cleanRedlineHtml(redlineText?: string): string {
-  if (!redlineText) return "";
-
-  let cleaned = redlineText;
-
-  if (cleaned.includes("STRIKE:") || cleaned.includes("INSERT:")) {
-    const strikeMatch = cleaned.match(/STRIKE:\s*['"]?([\s\S]*?)['"]?(?=\s*INSERT:|\s*$)/i);
-    const insertMatch = cleaned.match(/INSERT:\s*['"]?([\s\S]*?)['"]?(?=\s*STRIKE:|\s*$)/i);
-
-    const strikeText = strikeMatch ? strikeMatch[1].trim() : "";
-    const insertText = insertMatch ? insertMatch[1].trim() : "";
-
-    let parts = [];
-    if (strikeText) {
-      parts.push(`<span style="background-color:#FDF2F2;color:#C83E3B;text-decoration:line-through;padding:1px 4px;border-radius:3px;">${strikeText}</span>`);
-    }
-    if (insertText) {
-      parts.push(`<span style="background-color:#F1F8F5;color:#2E7D5B;text-decoration:none;font-weight:600;padding:1px 4px;border-radius:3px;">${insertText}</span>`);
-    }
-    return parts.join(" ");
-  }
-
-  return cleaned
-    .replace(/<del>(.*?)<\/del>/g, '<span style="background-color:#FDF2F2;color:#C83E3B;text-decoration:line-through;padding:1px 4px;border-radius:3px;">$1</span>')
-    .replace(/<ins>(.*?)<\/ins>/g, '<span style="background-color:#F1F8F5;color:#2E7D5B;text-decoration:none;font-weight:600;padding:1px 4px;border-radius:3px;">$1</span>');
 }
 
 export function ExecutiveExportModal({
@@ -230,11 +204,7 @@ export function ExecutiveExportModal({
                       <strong className="text-stone-700 text-[10px] uppercase font-mono block mb-0.5">
                         Agreed Contract Amendment:
                       </strong>
-                      <div
-                        dangerouslySetInnerHTML={{
-                          __html: cleanRedlineHtml(f.suggested_redline),
-                        }}
-                      />
+                      <SafeRedlineView redlineText={f.suggested_redline} />
                     </div>
                   )}
                 </div>

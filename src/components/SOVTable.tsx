@@ -18,6 +18,7 @@ interface SOVTableProps {
   onWithholdItem?: (itemNumber: string) => void;
   withheldItems?: string[];
   onUploadClick?: () => void;
+  onFileDrop?: (file: File) => void;
   isCleared?: boolean;
   activeRole?: UserRole;
 }
@@ -28,6 +29,7 @@ export function SOVTable({
   onWithholdItem,
   withheldItems = [],
   onUploadClick,
+  onFileDrop,
   isCleared = false,
   activeRole = "commercial_director",
 }: SOVTableProps) {
@@ -54,6 +56,18 @@ export function SOVTable({
     return (
       <div
         onClick={() => onUploadClick && onUploadClick()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const droppedFile = e.dataTransfer?.files?.[0];
+          if (droppedFile && onFileDrop) {
+            onFileDrop(droppedFile);
+          }
+        }}
         className="bg-white border-2 border-dashed border-[#DFB13B]/60 hover:border-[#DFB13B] rounded-xl p-8 text-center transition-all cursor-pointer group bg-[#FCF6E3]/20 hover:bg-[#FCF6E3]/40 shadow-xs"
       >
         <div className="w-12 h-12 rounded-full bg-[#FCF6E3] border border-[#E5C87A] flex items-center justify-center mx-auto mb-3 text-[#C69320] group-hover:scale-105 transition-transform">
@@ -63,7 +77,7 @@ export function SOVTable({
           Pay Application Audit Queue Cleared
         </h3>
         <p className="text-xs text-stone-500 max-w-md mx-auto mt-1 leading-relaxed">
-          Drop .CSV or .TXT Schedule of Values file here, or pick a Sample Preset above
+          Drop CSV or TXT Schedule of Values file here, or pick a Sample Preset above
         </p>
         <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1E2022] text-[#F7F5F2] hover:bg-[#2A2D30] hover:border-[#DFB13B] border border-[#1E2022] text-xs font-mono font-semibold shadow-sm transition-all">
           <Upload className="w-3.5 h-3.5 text-[#DFB13B]" />

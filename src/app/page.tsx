@@ -53,7 +53,7 @@ import {
   validateUploadFile,
   readTextFileAsync,
   parseSOVFromDelimitedText,
-  PDF_DOCX_BLOCKED_MESSAGE,
+  uploadAndExtractDocument,
 } from "@/lib/uploadGuardrail";
 import { fetchPlaybookForStandard } from "@/lib/playbookService";
 import {
@@ -913,14 +913,31 @@ export default function ClauseGuardPage() {
   const processUploadedFile = async (file: File) => {
     const validation = validateUploadFile(file);
     if (!validation.allowed) {
-      setAuthNotification(validation.errorMessage || PDF_DOCX_BLOCKED_MESSAGE);
+      setAuthNotification(validation.errorMessage || "Unsupported file format.");
       return;
     }
 
     try {
-      const content = await readTextFileAsync(file);
+      let content = "";
+      if (validation.isPdfOrDocx) {
+        setIsLoadingAudit(true);
+        setAuthNotification(`Uploading and extracting text from ${file.name}...`);
+        const result = await uploadAndExtractDocument(file, activeModule);
+        if (!result.success || !result.text) {
+          setIsLoadingAudit(false);
+          setAuthNotification(
+            result.error || "Failed to extract text from document. Scanned or password-protected files are not supported."
+          );
+          return;
+        }
+        content = result.text;
+      } else {
+        content = await readTextFileAsync(file);
+      }
+
       if (!content.trim()) {
-        setAuthNotification("Uploaded file is empty. Please upload a TXT file containing contract terms.");
+        setIsLoadingAudit(false);
+        setAuthNotification("Uploaded file is empty or contains no readable text content.");
         return;
       }
 
@@ -972,6 +989,7 @@ export default function ClauseGuardPage() {
         handleExecuteAudit(content);
       }
     } catch (err: any) {
+      setIsLoadingAudit(false);
       setAuthNotification(`File processing error: ${err.message || "Failed to read file."}`);
     }
   };
@@ -1647,6 +1665,7 @@ export default function ClauseGuardPage() {
                 isCleared={isAuditCleared}
                 activeRole={activeRole}
                 onUploadClick={() => fileInputRef.current?.click()}
+                onFileDrop={processUploadedFile}
               />
             ) : (
               <ClauseAuditFeed
@@ -1661,6 +1680,7 @@ export default function ClauseGuardPage() {
                 onDirectorSignOff={handleDirectorSignOff}
                 onEscalateToDirector={handleEscalateToDirector}
                 onUploadClick={() => fileInputRef.current?.click()}
+                onFileDrop={processUploadedFile}
                 isCleared={isAuditCleared}
                 onUpdateRedline={handleUpdateCustomRedline}
                 onResetRedline={handleResetCustomRedline}
