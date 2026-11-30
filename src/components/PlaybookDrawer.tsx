@@ -13,6 +13,7 @@ interface PlaybookDrawerProps {
   activeRole?: UserRole;
   playbookVersion?: number;
   onRollbackVersion?: (targetVersion: number) => void;
+  contractStandard?: string;
 }
 
 export function PlaybookDrawer({
@@ -24,9 +25,18 @@ export function PlaybookDrawer({
   activeRole = "commercial_director",
   playbookVersion = 1,
   onRollbackVersion,
+  contractStandard,
 }: PlaybookDrawerProps) {
   const [settings, setSettings] = useState<PlaybookSettings>(currentSettings);
   const [isSaved, setIsSaved] = useState<boolean>(false);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+
+  // Sync external changes (such as backend hydration) if user has no unsaved edits
+  React.useEffect(() => {
+    if (!isDirty) {
+      setSettings(currentSettings);
+    }
+  }, [currentSettings, isDirty]);
 
   if (!isOpen) return null;
 
@@ -35,6 +45,7 @@ export function PlaybookDrawer({
   const handleApply = () => {
     if (!isDirector) return;
     onSaveSettings(settings);
+    setIsDirty(false);
     setIsSaved(true);
     setTimeout(() => {
       setIsSaved(false);
@@ -56,6 +67,12 @@ export function PlaybookDrawer({
       notice_window_days: 7,
     };
     setSettings(defaults);
+    setIsDirty(true);
+  };
+
+  const updateSetting = <K extends keyof PlaybookSettings>(key: K, value: PlaybookSettings[K]) => {
+    setSettings((prev) => ({ ...prev, [key]: value }));
+    setIsDirty(true);
   };
 
   return (
@@ -75,13 +92,23 @@ export function PlaybookDrawer({
                 <Sliders className="w-4 h-4 text-gold-400" />
               </div>
               <div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <h3 className="text-xs font-bold font-mono uppercase tracking-wider text-charcoal-900">
                     Company Playbook
                   </h3>
                   <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-gold-100 text-gold-800 border border-gold-300 font-bold">
                     PRO
                   </span>
+                  {contractStandard && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-stone-100 text-stone-700 border border-stone-300 font-bold uppercase">
+                      {contractStandard}
+                    </span>
+                  )}
+                  {isDirty && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                      Unsaved Edits
+                    </span>
+                  )}
                   {!isDirector && (
                     <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-stone-200 text-stone-700 border border-stone-300 flex items-center gap-0.5">
                       <Lock className="w-2.5 h-2.5" />
@@ -135,12 +162,7 @@ export function PlaybookDrawer({
                 step="1"
                 disabled={!isDirector}
                 value={settings.max_liquidated_damages_cap_pct}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    max_liquidated_damages_cap_pct: Number(e.target.value),
-                  })
-                }
+                onChange={(e) => updateSetting("max_liquidated_damages_cap_pct", Number(e.target.value))}
                 className="w-full accent-charcoal-900 disabled:opacity-60"
               />
               <span className="text-[10px] text-stone-500 font-sans block">
@@ -162,12 +184,7 @@ export function PlaybookDrawer({
                 type="checkbox"
                 disabled={!isDirector}
                 checked={!settings.allow_pay_if_paid}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    allow_pay_if_paid: !e.target.checked,
-                  })
-                }
+                onChange={(e) => updateSetting("allow_pay_if_paid", !e.target.checked)}
                 className="w-4 h-4 accent-charcoal-900 rounded disabled:opacity-60"
               />
             </div>
@@ -187,12 +204,7 @@ export function PlaybookDrawer({
                     type="number"
                     disabled={!isDirector}
                     value={settings.standard_overhead_markup_pct}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        standard_overhead_markup_pct: Number(e.target.value),
-                      })
-                    }
+                    onChange={(e) => updateSetting("standard_overhead_markup_pct", Number(e.target.value))}
                     className="w-full p-2 border border-stone-200 rounded text-charcoal-900 bg-stone-50 focus:bg-white disabled:opacity-60"
                   />
                 </div>
@@ -205,12 +217,7 @@ export function PlaybookDrawer({
                     type="number"
                     disabled={!isDirector}
                     value={settings.standard_profit_markup_pct}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        standard_profit_markup_pct: Number(e.target.value),
-                      })
-                    }
+                    onChange={(e) => updateSetting("standard_profit_markup_pct", Number(e.target.value))}
                     className="w-full p-2 border border-stone-200 rounded text-charcoal-900 bg-stone-50 focus:bg-white disabled:opacity-60"
                   />
                 </div>
@@ -232,12 +239,7 @@ export function PlaybookDrawer({
                   step="500000"
                   disabled={!isDirector}
                   value={settings.min_general_liability_per_occurrence}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      min_general_liability_per_occurrence: Number(e.target.value),
-                    })
-                  }
+                  onChange={(e) => updateSetting("min_general_liability_per_occurrence", Number(e.target.value))}
                   className="w-full p-2 border border-stone-200 rounded text-charcoal-900 bg-stone-50 focus:bg-white tabular-nums disabled:opacity-60"
                 />
               </div>
@@ -251,12 +253,7 @@ export function PlaybookDrawer({
                   step="1000000"
                   disabled={!isDirector}
                   value={settings.min_umbrella_liability}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      min_umbrella_liability: Number(e.target.value),
-                    })
-                  }
+                  onChange={(e) => updateSetting("min_umbrella_liability", Number(e.target.value))}
                   className="w-full p-2 border border-stone-200 rounded text-charcoal-900 bg-stone-50 focus:bg-white tabular-nums disabled:opacity-60"
                 />
               </div>
@@ -275,12 +272,7 @@ export function PlaybookDrawer({
                     max="10"
                     disabled={!isDirector}
                     value={settings.standard_retention_pct}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        standard_retention_pct: Number(e.target.value),
-                      })
-                    }
+                    onChange={(e) => updateSetting("standard_retention_pct", Number(e.target.value))}
                     className="w-full p-2 border border-stone-200 rounded text-charcoal-900 bg-stone-50 focus:bg-white disabled:opacity-60"
                   />
                 </div>
@@ -295,12 +287,7 @@ export function PlaybookDrawer({
                     max="30"
                     disabled={!isDirector}
                     value={settings.notice_window_days}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        notice_window_days: Number(e.target.value),
-                      })
-                    }
+                    onChange={(e) => updateSetting("notice_window_days", Number(e.target.value))}
                     className="w-full p-2 border border-stone-200 rounded text-charcoal-900 bg-stone-50 focus:bg-white disabled:opacity-60"
                   />
                 </div>

@@ -45,6 +45,14 @@ import {
   RotateCcw,
 } from "lucide-react";
 
+import {
+  validateUploadFile,
+  readTextFileAsync,
+  parseSOVFromDelimitedText,
+  PDF_DOCX_BLOCKED_MESSAGE,
+} from "@/lib/uploadGuardrail";
+import { fetchPlaybookForStandard } from "@/lib/playbookService";
+
 function formatComplianceStatus(score: number): string {
   if (score >= 90) return "Status: Low Commercial Risk";
   if (score >= 75) return "Status: Moderate Commercial Risk";
@@ -195,6 +203,8 @@ export default function ClauseGuardPage() {
   // Playbook Thresholds State
   const [isPlaybookOpen, setIsPlaybookOpen] = useState<boolean>(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [isPlaybookDirty, setIsPlaybookDirty] = useState<boolean>(false);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [playbookSettings, setPlaybookSettings] = useState<PlaybookSettings>({
     currency: "USD",
     max_liquidated_damages_cap_pct: 10,
@@ -206,6 +216,26 @@ export default function ClauseGuardPage() {
     standard_retention_pct: 10,
     notice_window_days: 7,
   });
+
+  // Hydrate playbook settings from GET /api/construction/playbooks on initial load and contract standard changes
+  useEffect(() => {
+    if (isPlaybookDirty) {
+      // Never overwrite unsaved user edits!
+      return;
+    }
+    let isMounted = true;
+    async function hydratePlaybookSettings() {
+      const result = await fetchPlaybookForStandard(selectedProject.contract_standard, currency);
+      if (isMounted && result) {
+        setPlaybookSettings(result.settings);
+        setPlaybookVersion(result.version);
+      }
+    }
+    hydratePlaybookSettings();
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedProject.contract_standard, currency, isPlaybookDirty]);
 
   // Active Audit Data State per Module
   const [subcontractAudit, setSubcontractAudit] = useState<ConstructionAuditResponse>(
@@ -743,25 +773,99 @@ export default function ClauseGuardPage() {
     }
   };
 
+  const processUploadedFile = async (file: File) => {
+    const validation = validateUploadFile(file);
+    if (!validation.allowed) {
+      setAuthNotification(validation.errorMessage || PDF_DOCX_BLOCKED_MESSAGE);
+      return;
+    }
+
+    try {
+      const content = await readTextFileAsync(file);
+      if (!content.trim()) {
+        setAuthNotification("Uploaded file is empty. Please upload a TXT file containing contract terms.");
+        return;
+      }
+
+      if (activeModule === "pay_application") {
+        const parsedItems = parseSOVFromDelimitedText(content);
+        if (parsedItems && parsedItems.length > 0) {
+          const totalSched = parsedItems.reduce((s, it) => s + (it.scheduled_value || 0), 0);
+          const totalCur = parsedItems.reduce((s, it) => s + (it.current_billed || 0), 0);
+          const totalPrev = parsedItems.reduce((s, it) => s + (it.previous_billed || 0), 0);
+          const totalBilled = parsedItems.reduce(
+            (s, it) => s + (it.total_billed_to_date || (it.previous_billed + it.current_billed) || 0),
+            0
+          );
+          const totalOver = parsedItems.reduce((s, it) => s + (it.overbilled_amount || 0), 0);
+
+          setPayAppAudit((prev) => ({
+            ...prev,
+            contract_sum: totalSched,
+            formatted_contract_sum: formatCurrencyValue(totalSched, currency),
+            total_scheduled_value: totalSched,
+            formatted_total_scheduled_value: formatCurrencyValue(totalSched, currency),
+            total_previous_billed: totalPrev,
+            total_current_billed: totalCur,
+            formatted_total_current_billed: formatCurrencyValue(totalCur, currency),
+            total_billed_to_date: totalBilled,
+            formatted_total_billed_to_date: formatCurrencyValue(totalBilled, currency),
+            overbilling_detected: totalOver > 0,
+            overbilled_amount: totalOver,
+            formatted_overbilled_amount: formatCurrencyValue(totalOver, currency),
+            line_item_variances: parsedItems,
+          }));
+          setIsSamplePresetMode(false);
+          setIsAuditCleared(false);
+          setAuthNotification(`Imported ${parsedItems.length} Schedule of Values line items.`);
+        } else {
+          setAuthNotification(
+            "Pay Application audit requires Schedule of Values line items. Upload a CSV/TXT with columns: Item, Description, Scheduled Value, Previous Billed, Current Draw; or select the AIA G702/G703 preset."
+          );
+          return;
+        }
+      } else if (activeModule === "subcontract_tender") {
+        setSubcontractDocText(content);
+        handleExecuteAudit(content);
+      } else if (activeModule === "change_order") {
+        setChangeOrderDocText(content);
+        handleExecuteAudit(content);
+      } else if (activeModule === "coi_compliance") {
+        setCoiDocText(content);
+        handleExecuteAudit(content);
+      }
+    } catch (err: any) {
+      setAuthNotification(`File processing error: ${err.message || "Failed to read file."}`);
+    }
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    processUploadedFile(file);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      if (content) {
-        if (activeModule === "subcontract_tender") {
-          setSubcontractDocText(content);
-        } else if (activeModule === "change_order") {
-          setChangeOrderDocText(content);
-        } else if (activeModule === "coi_compliance") {
-          setCoiDocText(content);
-        }
-        handleExecuteAudit(content);
-      }
-    };
-    reader.readAsText(file);
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processUploadedFile(file);
+    }
   };
 
   const handleSavePlaybook = async (newSettings: PlaybookSettings) => {
@@ -771,6 +875,7 @@ export default function ClauseGuardPage() {
       return;
     }
     setPlaybookSettings(newSettings);
+    setIsPlaybookDirty(false);
 
     try {
       const res = await fetch("/api/construction/playbooks", {
@@ -833,6 +938,7 @@ export default function ClauseGuardPage() {
         const data = await res.json();
         const rolledVersion = data.version ?? data.active_version ?? targetVersion;
         setPlaybookVersion(rolledVersion);
+        setIsPlaybookDirty(false);
         if (data.thresholds) {
           setPlaybookSettings((prev) => ({ ...prev, ...data.thresholds }));
         }
@@ -1119,7 +1225,20 @@ export default function ClauseGuardPage() {
       )}
 
       {/* Main Container */}
-      <main className="flex-1 max-w-[1600px] w-full mx-auto p-3.5 sm:p-5 space-y-3.5">
+      <main
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`flex-1 max-w-[1600px] w-full mx-auto p-3.5 sm:p-5 space-y-3.5 transition-all ${
+          isDragOver ? "ring-2 ring-[#C69320] bg-[#FCF6E3]/20 rounded-xl" : ""
+        }`}
+      >
+        {/* Drag-and-Drop Active Banner */}
+        {isDragOver && (
+          <div className="p-3 bg-[#FCF6E3] border-2 border-dashed border-[#C69320] rounded-lg text-center text-xs font-mono font-bold text-[#8C6510] animate-pulse">
+            Drop TXT / SOV schedule file here to scan and evaluate
+          </div>
+        )}
         {/* =========================================================================
             2. COMPACT SLEEK HORIZONTAL TELEMETRY BAR (MAX-H-[104PX])
         ========================================================================= */}
@@ -1444,6 +1563,7 @@ export default function ClauseGuardPage() {
         activeRole={activeRole}
         playbookVersion={playbookVersion}
         onRollbackVersion={handleRollbackPlaybook}
+        contractStandard={selectedProject.contract_standard}
       />
 
       <ExecutiveExportModal

@@ -109,6 +109,11 @@ export function ClauseAuditFeed({
 }: ClauseAuditFeedProps) {
   const [showBaselineSOW, setShowBaselineSOW] = useState<boolean>(false);
   const [filterSeverity, setFilterSeverity] = useState<string>("ALL");
+  const [expandedExcerpts, setExpandedExcerpts] = useState<Record<string, boolean>>({});
+
+  const toggleExcerpt = (findingId: string) => {
+    setExpandedExcerpts((prev) => ({ ...prev, [findingId]: !prev[findingId] }));
+  };
 
   const findings = auditData.findings || [];
 
@@ -298,11 +303,11 @@ export function ClauseAuditFeed({
               Document Audit Queue Cleared
             </h3>
             <p className="text-xs text-stone-500 max-w-md mx-auto mt-1 leading-relaxed">
-              Drop .PDF, .DOCX, or .TXT contract / pay app here, or pick a Sample Preset above
+              Drop .TXT contract file here, or pick a Sample Preset above
             </p>
             <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1E2022] text-[#F7F5F2] hover:bg-[#2A2D30] hover:border-[#DFB13B] border border-[#1E2022] text-xs font-mono font-semibold shadow-sm transition-all">
               <Upload className="w-3.5 h-3.5 text-[#DFB13B]" />
-              <span>Select Document to Scan</span>
+              <span>Select .TXT Document to Scan</span>
             </div>
           </div>
         ) : filteredFindings.length === 0 ? (
@@ -414,29 +419,69 @@ export function ClauseAuditFeed({
 
                 {/* 2. Verbatim Excerpt or Omission Indicator */}
                 {finding.verbatim_excerpt ? (
-                  <div className="px-3 py-1.5 bg-stone-50/50 border-b border-stone-100 text-[11px] font-mono text-charcoal-800 leading-snug flex items-center justify-between gap-2">
-                    <div className="truncate flex-1">
-                      <span className="text-stone-400 not-italic mr-1.5 font-sans font-medium text-[10px] uppercase">
-                        Source Excerpt:
-                      </span>
-                      <span className="italic font-medium">&ldquo;{finding.verbatim_excerpt}&rdquo;</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono not-italic text-stone-500">
-                      {finding.clause_reference && (
-                        <span className="bg-white border border-stone-200 px-1.5 py-0.5 rounded font-semibold text-charcoal-800">
-                          {finding.clause_reference}
-                        </span>
-                      )}
-                      {finding.page_number && (
-                        <span className="bg-stone-100 border border-stone-200 px-1.5 py-0.5 rounded font-semibold">
-                          p. {finding.page_number}
-                        </span>
-                      )}
-                      <span className="text-sage-700 font-semibold bg-sage-50 border border-sage-200 px-1.5 py-0.2 rounded text-[9px] uppercase tracking-wider">
-                        Verified
-                      </span>
-                    </div>
-                  </div>
+                  (() => {
+                    const isExcerptExpanded = !!expandedExcerpts[finding.finding_id];
+                    return (
+                      <div className="bg-stone-50/70 border-b border-stone-200/80 text-[11px] font-mono text-charcoal-800 leading-snug">
+                        {/* Excerpt Header Row with Badges and Expand Toggle */}
+                        <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-stone-100/70">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-stone-400 font-sans font-semibold text-[9.5px] uppercase tracking-wider">
+                              Source Evidence:
+                            </span>
+                            {finding.clause_reference && (
+                              <span className="bg-white border border-stone-200 px-1.5 py-0.5 rounded font-semibold text-charcoal-800 text-[10px]">
+                                {finding.clause_reference}
+                              </span>
+                            )}
+                            {finding.page_number && (
+                              <span className="bg-stone-100 border border-stone-200 px-1.5 py-0.5 rounded font-semibold text-[10px] text-stone-600">
+                                p. {finding.page_number}
+                              </span>
+                            )}
+                            <span className="text-sage-700 font-semibold bg-sage-50 border border-sage-200 px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wider">
+                              Verified
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleExcerpt(finding.finding_id)}
+                            className="text-[10px] font-mono text-stone-600 hover:text-charcoal-900 flex items-center gap-1 font-semibold px-1.5 py-0.5 rounded hover:bg-stone-200/60 transition-colors shrink-0"
+                            title={isExcerptExpanded ? "Collapse verbatim excerpt" : "Expand full verbatim excerpt"}
+                          >
+                            <span>{isExcerptExpanded ? "Collapse" : "Expand Excerpt"}</span>
+                            {isExcerptExpanded ? (
+                              <ChevronUp className="w-3 h-3 text-stone-500" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3 text-stone-500" />
+                            )}
+                          </button>
+                        </div>
+
+                        {/* Excerpt Body: Truncated Preview or Full Formatted Quote */}
+                        <div className="px-3 py-2">
+                          {isExcerptExpanded ? (
+                            <div className="bg-[#FCFBF9] border-l-2 border-[#C69320] p-2.5 rounded-r text-xs font-mono text-charcoal-900 whitespace-pre-wrap leading-relaxed shadow-xs">
+                              <span className="font-semibold text-stone-400 mr-1 select-none text-sm font-serif">“</span>
+                              <span className="font-medium">{finding.verbatim_excerpt}</span>
+                              <span className="font-semibold text-stone-400 ml-1 select-none text-sm font-serif">”</span>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={() => toggleExcerpt(finding.finding_id)}
+                              className="cursor-pointer hover:text-charcoal-900 group flex items-center gap-1.5"
+                              title="Click to view full verbatim clause"
+                            >
+                              <span className="italic font-medium truncate flex-1 text-charcoal-800 group-hover:text-charcoal-900">
+                                &ldquo;{finding.verbatim_excerpt}&rdquo;
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
                 ) : finding.is_omission || finding.evidence_status === "POTENTIAL_OMISSION" ? (
                   <div className="px-3 py-1.5 bg-amber-50/50 border-b border-amber-100/70 text-[11px] font-mono text-amber-900 leading-snug flex items-center justify-between gap-2">
                     <div className="truncate flex-1 flex items-center gap-1.5">

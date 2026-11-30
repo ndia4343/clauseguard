@@ -63,11 +63,11 @@ export function SOVTable({
           Pay Application Audit Queue Cleared
         </h3>
         <p className="text-xs text-stone-500 max-w-md mx-auto mt-1 leading-relaxed">
-          Drop .PDF, .DOCX, or .TXT contract / pay app here, or pick a Sample Preset above
+          Drop .CSV or .TXT Schedule of Values file here, or pick a Sample Preset above
         </p>
         <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1E2022] text-[#F7F5F2] hover:bg-[#2A2D30] hover:border-[#DFB13B] border border-[#1E2022] text-xs font-mono font-semibold shadow-sm transition-all">
           <Upload className="w-3.5 h-3.5 text-[#DFB13B]" />
-          <span>Select Document to Scan</span>
+          <span>Select SOV Schedule File</span>
         </div>
       </div>
     );
