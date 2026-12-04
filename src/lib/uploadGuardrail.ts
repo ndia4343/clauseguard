@@ -197,7 +197,10 @@ export function parseSOVFromDelimitedText(rawText: string): SOVLineItem[] | null
           variance_status: overbilled > 0 ? "CRITICAL_OVERBILLING" : "COMPLIANT",
           variance_notes:
             overbilled > 0
-              ? `Line item exceeds scheduled cap by $${overbilled.toLocaleString()}`
+              ? `Line item exceeds scheduled cap by ${overbilled.toLocaleString("en-US", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`
               : undefined,
         });
       }

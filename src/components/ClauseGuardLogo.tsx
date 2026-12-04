@@ -32,8 +32,8 @@ export const ClauseGuardLogo: React.FC<ClauseGuardLogoProps> = ({
   }[size];
 
   const isDark = variant === "dark";
-  const goldColor = isDark ? "#DFB13B" : "#C69320";
-  const bracketColor = isDark ? "#F7F5F2" : "#1E2022";
+  const goldColor = isDark ? "#DFB13B" : "#A6854E";
+  const bracketColor = "#F7F5F2";
 
   return (
     <div className={`flex items-center gap-2 select-none ${className}`}>
@@ -95,7 +95,7 @@ export const ClauseGuardLogo: React.FC<ClauseGuardLogoProps> = ({
       <div className="flex flex-col justify-center leading-none">
         <div className={`font-sans font-bold tracking-tight ${titleSize} flex items-center`}>
           <span className={isDark ? "text-[#F7F5F2]" : "text-[#1E2022]"}>Contract</span>
-          <span className={isDark ? "text-[#DFB13B] ml-0.5" : "text-[#C69320] ml-0.5"}>Ops</span>
+          <span className={isDark ? "text-[#DFB13B] ml-0.5" : "text-[#A6854E] ml-0.5"}>Ops</span>
         </div>
         {showSubtitle && (
           <span

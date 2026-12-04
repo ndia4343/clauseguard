@@ -40,13 +40,19 @@ body {
 
 /* Print styling for 1-click executive PDF export */
 @media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
   body {
     background-color: #FFFFFF !important;
-    color: #000000 !important;
+    color: #1E2022 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  
-  header, 
-  nav, 
+
+  header,
+  nav,
   .no-print,
   button:not(.print-include) {
     display: none !important;
@@ -58,10 +64,13 @@ body {
 
   .print-page-break {
     page-break-after: always;
+    break-after: page;
   }
 
   .card-print {
     box-shadow: none !important;
     border: 1px solid #D1D5DB !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }

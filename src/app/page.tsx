@@ -193,7 +193,17 @@ export default function ClauseGuardPage() {
   const [selectedProject, setSelectedProject] = useState<ProjectOption>(PROJECT_OPTIONS[0]);
   const [currency, setCurrency] = useState<CurrencyCode>("USD");
   const [isSamplePresetMode, setIsSamplePresetMode] = useState<boolean>(true);
-  const [isAuditCleared, setIsAuditCleared] = useState<boolean>(false);
+  const [clearedModules, setClearedModules] = useState<Record<WorkflowModule, boolean>>({
+    subcontract_tender: false,
+    change_order: false,
+    coi_compliance: false,
+    pay_application: false,
+  });
+  const isAuditCleared = clearedModules[activeModule];
+  const [selectedMatrixCell, setSelectedMatrixCell] = useState<{
+    severity: string;
+    exposure: string;
+  } | null>(null);
 
   // Team & Governance State
   const [isTeamDrawerOpen, setIsTeamDrawerOpen] = useState<boolean>(false);
@@ -229,8 +239,10 @@ export default function ClauseGuardPage() {
     async function hydratePlaybookSettings() {
       const result = await fetchPlaybookForStandard(selectedProject.contract_standard, currency);
       if (isMounted && result) {
-        setPlaybookSettings(result.settings);
+        setPlaybookSettings({ ...result.settings, currency });
         setPlaybookVersion(result.version);
+      } else if (isMounted) {
+        setPlaybookSettings((prev) => ({ ...prev, currency }));
       }
     }
     hydratePlaybookSettings();
@@ -255,6 +267,9 @@ export default function ClauseGuardPage() {
   );
   const [changeOrderBaselineSOW, setChangeOrderBaselineSOW] = useState<string>(
     CHANGE_ORDER_PRESETS[0].baselineSowText
+  );
+  const [changeOrderBaselineSOWTitle, setChangeOrderBaselineSOWTitle] = useState<string>(
+    CHANGE_ORDER_PRESETS[0].baselineSowTitle
   );
 
   const [coiAudit, setCoiAudit] = useState<ConstructionAuditResponse>(
@@ -303,11 +318,41 @@ export default function ClauseGuardPage() {
         return changeOrderAudit;
       case "coi_compliance":
         return coiAudit;
-      case "pay_application":
+      case "pay_application": {
+        const payLines = payAppAudit.line_item_variances || [];
+        if (clearedModules.pay_application || payLines.length === 0) {
+          return {
+            audit_id: payAppAudit.audit_id,
+            doc_type: "pay_application",
+            currency: currency,
+            contract_standard: payAppAudit.contract_standard || selectedProject.contract_standard,
+            project_reference: selectedProject.name,
+            audit_timestamp: new Date().toISOString(),
+            overall_risk_score: 0,
+            risk_grade: "LOW_RISK (A)",
+            compliance_status: "COMPLIANT",
+            executive_summary:
+              "Pay Application queue cleared. Upload a Schedule of Values (.csv/.txt) or select the AIA G702 / G703 Draw #06 preset to run billing verification.",
+            workflow_metrics: {},
+            findings: [],
+            mandatory_action_items: [],
+          };
+        }
+
+        const overbilledLines = payLines.filter(
+          (line) =>
+            line.variance_status === "CRITICAL_OVERBILLING" ||
+            (line.overbilled_amount && line.overbilled_amount > 0)
+        );
+        const totalOverbilled = overbilledLines.reduce(
+          (sum, line) => sum + (line.overbilled_amount || 0),
+          0
+        ) || (payAppAudit.overbilling_detected ? payAppAudit.overbilled_amount || 0 : 0);
+
         return {
           audit_id: payAppAudit.audit_id,
           doc_type: "pay_application",
-          currency: payAppAudit.currency,
+          currency: currency,
           contract_standard: payAppAudit.contract_standard,
           project_reference: selectedProject.name,
           audit_timestamp: new Date().toISOString(),
@@ -317,32 +362,63 @@ export default function ClauseGuardPage() {
             ? "CONDITIONAL_APPROVAL_REQUIRED"
             : "COMPLIANT",
           executive_summary: payAppAudit.overbilling_detected
-            ? `Schedule of Values audit flagged ${payAppAudit.formatted_overbilled_amount || "$25,000"} overbilled on line 05-200. Certified payment recommended after withholding and receipt of executed statutory lien waiver.`
-            : "All Schedule of Values line items and cumulative billings conform to contract limits.",
+            ? `Schedule of Values audit flagged ${formatCurrencyValue(
+                totalOverbilled,
+                currency
+              )} overbilled across ${overbilledLines.length || 1} line item(s). Certified net payment of ${formatCurrencyValue(
+                payAppAudit.net_payment_recommended || 0,
+                currency
+              )} recommended after withholding and ${
+                payAppAudit.missing_lien_waiver
+                  ? "receipt of executed statutory lien waiver."
+                  : "verified conditional partial lien waiver."
+              }`
+            : `All Schedule of Values line items conform to contract limits. Certified net payment of ${formatCurrencyValue(
+                payAppAudit.net_payment_recommended || 0,
+                currency
+              )} recommended.`,
           workflow_metrics: payAppAudit.duckdb_query_metrics,
           findings: [
-            ...(payAppAudit.overbilling_detected
-              ? [
-                  {
-                    finding_id: "SOV-OVERBILL-01",
-                    category: "OVERBILLING_VARIANCE",
-                    severity: "CRITICAL" as const,
-                    issue_title: "Line Item 05-200 Exceeds Contract Scheduled Cap",
-                    commercial_impact:
-                      "Subcontractor billed $375,000 against a $350,000 scheduled cap, creating a 107.1% overbilling of $25,000.",
-                    policy_or_threshold_breached:
-                      "House Rule Breach: Schedule of Values billing cannot exceed scheduled value without signed Change Order",
-                    recommended_action:
-                      "Withhold $25,000 overbilling from current certified draw voucher.",
-                    suggested_redline:
-                      "Deduct line 05-200 excess: certified line payment adjusted from $125,000 to $100,000.",
-                    financial_exposure: payAppAudit.overbilled_amount || 25000,
-                    accepted: withheldSOVItems.includes("05-200"),
-                    requires_director_sign_off: true,
-                    director_signed_off: withheldSOVItems.includes("05-200"),
-                  },
-                ]
-              : []),
+            ...overbilledLines.map((line) => {
+              const totalBilled =
+                line.total_billed_to_date ?? line.previous_billed + line.current_billed;
+              const billedPct =
+                line.billed_pct ??
+                (line.scheduled_value > 0 ? (totalBilled / line.scheduled_value) * 100 : 0);
+              const overbilled = line.overbilled_amount || 0;
+              const adjustedDraw = Math.max(0, line.current_billed - overbilled);
+              const isWithheld = withheldSOVItems.includes(line.item_number);
+              return {
+                finding_id: `SOV-OVERBILL-${line.item_number}`,
+                category: "OVERBILLING_VARIANCE",
+                severity: "CRITICAL" as const,
+                issue_title: `Line Item ${line.item_number} (${line.description}) Exceeds Scheduled Cap`,
+                commercial_impact: `Subcontractor billed ${formatCurrencyValue(
+                  totalBilled,
+                  currency
+                )} to date against a ${formatCurrencyValue(
+                  line.scheduled_value,
+                  currency
+                )} scheduled cap (${billedPct.toFixed(1)}%), creating an overbilling of ${formatCurrencyValue(
+                  overbilled,
+                  currency
+                )}.`,
+                policy_or_threshold_breached:
+                  "House Rule Breach: Schedule of Values billing cannot exceed scheduled value without signed Change Order",
+                recommended_action: `Withhold ${formatCurrencyValue(
+                  overbilled,
+                  currency
+                )} overbilling from current certified draw voucher.`,
+                suggested_redline: `Deduct line ${line.item_number} excess: certified draw adjusted from ${formatCurrencyValue(
+                  line.current_billed,
+                  currency
+                )} to ${formatCurrencyValue(adjustedDraw, currency)}.`,
+                financial_exposure: overbilled,
+                accepted: isWithheld,
+                requires_director_sign_off: true,
+                director_signed_off: isWithheld,
+              };
+            }),
             ...(payAppAudit.missing_lien_waiver
               ? [
                   {
@@ -368,6 +444,7 @@ export default function ClauseGuardPage() {
           ],
           mandatory_action_items: payAppAudit.commercial_recommendations,
         };
+      }
     }
   };
 
@@ -490,7 +567,10 @@ export default function ClauseGuardPage() {
         };
       });
     } else if (activeModule === "pay_application") {
-      handleToggleWithholdItem("05-200");
+      const itemNum = findingId.startsWith("SOV-OVERBILL-")
+        ? findingId.replace("SOV-OVERBILL-", "")
+        : "05-200";
+      handleToggleWithholdItem(itemNum);
     }
   };
 
@@ -570,7 +650,10 @@ export default function ClauseGuardPage() {
         ),
       }));
     } else if (activeModule === "pay_application") {
-      handleToggleWithholdItem("05-200");
+      const itemNum = findingId.startsWith("SOV-OVERBILL-")
+        ? findingId.replace("SOV-OVERBILL-", "")
+        : "05-200";
+      handleToggleWithholdItem(itemNum);
     }
   };
 
@@ -648,8 +731,10 @@ export default function ClauseGuardPage() {
   // Clear demo data / reset to blank dropzone
   const handleClearAudit = () => {
     setIsSamplePresetMode(false);
-    setIsAuditCleared(true);
+    setClearedModules((prev) => ({ ...prev, [activeModule]: true }));
+    setSelectedMatrixCell(null);
     setAuditError(null);
+    setAuditStatusMessage(null);
 
     if (activeModule === "subcontract_tender") {
       setSubcontractAudit({
@@ -745,8 +830,10 @@ export default function ClauseGuardPage() {
   // Preset Selection Handlers
   const handleSelectPreset = (preset: any) => {
     setIsSamplePresetMode(true);
-    setIsAuditCleared(false);
+    setClearedModules((prev) => ({ ...prev, [activeModule]: false }));
+    setSelectedMatrixCell(null);
     setAuditError(null);
+    setMobileWorkspaceTab("findings");
 
     if (activeModule === "subcontract_tender") {
       setSubcontractAudit(preset.initialAudit);
@@ -756,6 +843,7 @@ export default function ClauseGuardPage() {
       setChangeOrderAudit(preset.initialAudit);
       setChangeOrderDocText(preset.documentText);
       setChangeOrderBaselineSOW(preset.baselineSowText);
+      if (preset.baselineSowTitle) setChangeOrderBaselineSOWTitle(preset.baselineSowTitle);
       setCurrency(preset.currency as CurrencyCode);
     } else if (activeModule === "coi_compliance") {
       setCoiAudit(preset.initialAudit);
@@ -766,12 +854,6 @@ export default function ClauseGuardPage() {
 
   // Run Backend Audit API
   const handleExecuteAudit = async (docTextToAudit?: string) => {
-    setIsLoadingAudit(true);
-    setIsSamplePresetMode(false);
-    setIsAuditCleared(false);
-    setAuditError(null);
-    setAuditStatusMessage("Verifying commercial contract terms & rule compliance...");
-
     const textToAnalyze =
       docTextToAudit ||
       (activeModule === "subcontract_tender"
@@ -781,6 +863,29 @@ export default function ClauseGuardPage() {
         : activeModule === "coi_compliance"
         ? coiDocText
         : "");
+
+    if (activeModule === "pay_application") {
+      if ((payAppAudit.line_item_variances?.length || 0) === 0) {
+        setAuthNotification(
+          "Upload a Schedule of Values (.csv/.txt) or select the AIA G702 / G703 Draw #06 preset before running billing evaluation."
+        );
+        setTimeout(() => setAuthNotification(null), 4000);
+        return;
+      }
+    } else if (!textToAnalyze.trim()) {
+      setAuthNotification(
+        "Upload a contract document (.pdf, .docx, .txt) or select a Standard Contract Template before running evaluation."
+      );
+      setTimeout(() => setAuthNotification(null), 4000);
+      return;
+    }
+
+    setIsLoadingAudit(true);
+    setIsSamplePresetMode(false);
+    setClearedModules((prev) => ({ ...prev, [activeModule]: false }));
+    setSelectedMatrixCell(null);
+    setAuditError(null);
+    setAuditStatusMessage("Verifying commercial contract terms & rule compliance...");
 
     try {
       if (activeModule === "pay_application") {
@@ -866,7 +971,7 @@ export default function ClauseGuardPage() {
   // Load Past Audit from Vault History Drawer
   const handleLoadAuditFromHistory = (loadedAudit: ConstructionAuditResponse) => {
     setIsSamplePresetMode(false);
-    setIsAuditCleared(false);
+    setSelectedMatrixCell(null);
     setAuditError(null);
 
     const docType = loadedAudit.doc_type as WorkflowModule;
@@ -875,6 +980,9 @@ export default function ClauseGuardPage() {
       ["subcontract_tender", "change_order", "coi_compliance", "pay_application"].includes(docType)
     ) {
       setActiveModule(docType);
+      setClearedModules((prev) => ({ ...prev, [docType]: false }));
+    } else {
+      setClearedModules((prev) => ({ ...prev, [activeModule]: false }));
     }
 
     if (docType === "subcontract_tender") {
@@ -952,9 +1060,14 @@ export default function ClauseGuardPage() {
             0
           );
           const totalOver = parsedItems.reduce((s, it) => s + (it.overbilled_amount || 0), 0);
+          const retRate = playbookSettings.standard_retention_pct || 10;
+          const currentRet = Math.round(totalCur * (retRate / 100) * 100) / 100;
+          const totalRet = Math.round(totalBilled * (retRate / 100) * 100) / 100;
+          const netPay = Math.max(0, Math.round((totalCur - currentRet - totalOver) * 100) / 100);
 
           setPayAppAudit((prev) => ({
             ...prev,
+            currency,
             contract_sum: totalSched,
             formatted_contract_sum: formatCurrencyValue(totalSched, currency),
             total_scheduled_value: totalSched,
@@ -964,13 +1077,22 @@ export default function ClauseGuardPage() {
             formatted_total_current_billed: formatCurrencyValue(totalCur, currency),
             total_billed_to_date: totalBilled,
             formatted_total_billed_to_date: formatCurrencyValue(totalBilled, currency),
+            retention_rate_pct: retRate,
+            current_retention_withheld: currentRet,
+            formatted_current_retention_withheld: formatCurrencyValue(currentRet, currency),
+            total_retention_withheld: totalRet,
+            net_payment_recommended: netPay,
+            formatted_net_payment_recommended: formatCurrencyValue(netPay, currency),
             overbilling_detected: totalOver > 0,
             overbilled_amount: totalOver,
             formatted_overbilled_amount: formatCurrencyValue(totalOver, currency),
+            compliance_status: totalOver > 0 ? "APPROVED_AS_NOTED_WITHHOLDINGS" : "APPROVED_FOR_PAYMENT",
             line_item_variances: parsedItems,
           }));
+          setWithheldSOVItems([]);
           setIsSamplePresetMode(false);
-          setIsAuditCleared(false);
+          setClearedModules((prev) => ({ ...prev, pay_application: false }));
+          setSelectedMatrixCell(null);
           setAuthNotification(`Imported ${parsedItems.length} Schedule of Values line items.`);
         } else {
           setAuthNotification(
@@ -1197,13 +1319,9 @@ export default function ClauseGuardPage() {
   const criticalCount = activeUnacceptedFindings.filter((f) => f.severity === "CRITICAL").length;
   const highCount = activeUnacceptedFindings.filter((f) => f.severity === "HIGH").length;
 
-  const totalProtectedExposure =
-    currentFindings
-      .filter((f) => f.accepted || f.director_signed_off)
-      .reduce((sum, f) => sum + (f.financial_exposure || 0), 0) +
-    (activeModule === "pay_application" && withheldSOVItems.includes("05-200")
-      ? payAppAudit.overbilled_amount || 25000
-      : 0);
+  const totalProtectedExposure = currentFindings
+    .filter((f) => f.accepted || f.director_signed_off)
+    .reduce((sum, f) => sum + (f.financial_exposure || 0), 0);
 
   const activeDocText =
     activeModule === "subcontract_tender"
@@ -1214,11 +1332,21 @@ export default function ClauseGuardPage() {
       ? coiDocText
       : "";
 
+  const payAppLineCount =
+    activeModule === "pay_application" && !isAuditCleared
+      ? payAppAudit.line_item_variances?.length || 0
+      : 0;
+
   const hasFindingsOrText =
-    currentFindings.length > 0 || Boolean(activeDocText && activeDocText.trim().length > 0);
+    !isAuditCleared &&
+    (currentFindings.length > 0 ||
+      Boolean(activeDocText && activeDocText.trim().length > 0) ||
+      payAppLineCount > 0);
 
   const dynamicTelemetry = calculateDynamicHoursSaved(
-    currentFindings.length,
+    activeModule === "pay_application"
+      ? Math.max(currentFindings.length, payAppLineCount)
+      : currentFindings.length,
     activeDocText ? activeDocText.length : 0,
     isAuditCleared
   );
@@ -1258,7 +1386,7 @@ export default function ClauseGuardPage() {
 
       {/* Real-time Governance / Auth Notice Banner */}
       {authNotification && (
-        <div className="bg-amber-950/90 border-b border-amber-600 px-4 py-2 text-xs font-mono text-amber-200 flex items-center justify-between shadow-sm animate-fade-in">
+        <div className="bg-amber-950/90 border-b border-amber-600 px-4 py-2 text-xs font-mono text-amber-200 flex items-center justify-between shadow-sm animate-fade-in no-print">
           <span className="font-semibold">{authNotification}</span>
           <button
             type="button"
@@ -1277,18 +1405,18 @@ export default function ClauseGuardPage() {
         onDrop={handleDrop}
         className={`flex-1 max-w-[1600px] w-full mx-auto p-3.5 sm:p-5 space-y-3.5 transition-all ${
           isDragOver ? "ring-2 ring-[#C69320] bg-[#FCF6E3]/20 rounded-xl" : ""
-        }`}
+        } ${isExportModalOpen ? "no-print" : ""}`}
       >
         {/* Drag-and-Drop Active Banner */}
         {isDragOver && (
           <div className="p-3 bg-[#FCF6E3] border-2 border-dashed border-[#C69320] rounded-lg text-center text-xs font-mono font-bold text-[#8C6510] animate-pulse">
-            Drop TXT / SOV schedule file here to scan and evaluate
+            Drop PDF, DOCX, TXT, or CSV contract / SOV file here to evaluate
           </div>
         )}
         {/* =========================================================================
-            2. COMPACT SLEEK HORIZONTAL TELEMETRY BAR (MAX-H-[104PX])
+            2. COMPACT SLEEK HORIZONTAL TELEMETRY BAR
         ========================================================================= */}
-        <div className="bg-white border border-[#E4DFD8] rounded-lg shadow-sm flex flex-col lg:flex-row items-stretch divide-y lg:divide-y-0 lg:divide-x divide-[#E4DFD8] lg:max-h-[104px] overflow-hidden">
+        <div className="bg-white border border-[#E4DFD8] rounded-lg shadow-sm flex flex-col lg:flex-row items-stretch divide-y lg:divide-y-0 lg:divide-x divide-[#E4DFD8]">
           {/* 4 Compact Metric Cells */}
           <div className="grid grid-cols-2 sm:grid-cols-4 flex-1 divide-x divide-stone-100">
             {/* 1. Margin Protected (Prominent Brushed Metallic Gold Accent) */}
@@ -1352,10 +1480,19 @@ export default function ClauseGuardPage() {
           </div>
 
           {/* Compact Inline 3×3 Exposure Grid on the right */}
-          <div className="w-full lg:w-[270px] p-2 bg-stone-50/50 flex flex-col justify-center shrink-0">
+          <div className="w-full lg:w-[320px] xl:w-[340px] p-2 bg-stone-50/50 flex flex-col justify-center shrink-0">
             <RiskMatrix3x3
               findings={currentFindings}
               currency={currency}
+              selectedCell={selectedMatrixCell}
+              onSelectCell={
+                activeModule === "pay_application"
+                  ? undefined
+                  : (sev, exp) =>
+                      setSelectedMatrixCell(
+                        sev && exp ? { severity: sev, exposure: exp } : null
+                      )
+              }
             />
           </div>
         </div>
@@ -1440,6 +1577,8 @@ export default function ClauseGuardPage() {
                   type="button"
                   onClick={() => {
                     setActiveModule(tab.id);
+                    setSelectedMatrixCell(null);
+                    setAuditError(null);
                   }}
                   className={`p-2.5 rounded-md text-left transition-all ${
                     isActive
@@ -1524,9 +1663,13 @@ export default function ClauseGuardPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setPayAppAudit(PAY_APP_PRESET);
+                    setPayAppAudit({ ...PAY_APP_PRESET, currency });
+                    setWithheldSOVItems([]);
                     setIsSamplePresetMode(true);
-                    setIsAuditCleared(false);
+                    setClearedModules((prev) => ({ ...prev, pay_application: false }));
+                    setSelectedMatrixCell(null);
+                    setAuditError(null);
+                    setMobileWorkspaceTab("findings");
                   }}
                   className="px-2.5 py-1 rounded border border-[#E5C87A] bg-[#FCF6E3] hover:bg-[#F6ECBF] text-[#8C6510] text-[11px] font-semibold transition-all shadow-xs"
                 >
@@ -1675,6 +1818,9 @@ export default function ClauseGuardPage() {
                 baselineScopeText={
                   activeModule === "change_order" ? changeOrderBaselineSOW : undefined
                 }
+                baselineScopeTitle={
+                  activeModule === "change_order" ? changeOrderBaselineSOWTitle : undefined
+                }
                 onToggleRedline={handleToggleRedline}
                 activeRole={activeRole}
                 onDirectorSignOff={handleDirectorSignOff}
@@ -1684,6 +1830,8 @@ export default function ClauseGuardPage() {
                 isCleared={isAuditCleared}
                 onUpdateRedline={handleUpdateCustomRedline}
                 onResetRedline={handleResetCustomRedline}
+                matrixFilter={selectedMatrixCell}
+                onClearMatrixFilter={() => setSelectedMatrixCell(null)}
               />
             )}
           </div>
@@ -1700,6 +1848,7 @@ export default function ClauseGuardPage() {
               findings={currentFindings}
               module={activeModule}
               currency={currency}
+              sourceCurrency={currentAuditData.currency}
               projectName={selectedProject.name}
               contractStandard={selectedProject.contract_standard || currentAuditData.contract_standard}
               withheldItems={withheldSOVItems}
@@ -1754,6 +1903,8 @@ export default function ClauseGuardPage() {
         module={activeModule}
         currency={currency}
         projectName={selectedProject.name}
+        isCleared={isAuditCleared}
+        docTextLength={activeDocText ? activeDocText.length : 0}
       />
 
       <AuditHistoryDrawer

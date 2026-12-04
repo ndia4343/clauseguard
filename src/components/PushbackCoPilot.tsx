@@ -8,7 +8,7 @@ import {
   CurrencyCode,
   UserRole,
 } from "@/lib/types";
-import { formatCurrencyValue } from "@/lib/constructionPresets";
+import { formatCurrencyValue, localizeCurrencyText } from "@/lib/constructionPresets";
 import {
   Send,
   Copy,
@@ -35,6 +35,7 @@ interface PushbackCoPilotProps {
   pendingDirectorSignOffCount?: number;
   isCleared?: boolean;
   auditId?: string;
+  sourceCurrency?: string;
 }
 
 function cleanAmendmentLanguage(redlineText?: string): string {
@@ -69,8 +70,10 @@ function buildGeneratedDraft(
   acceptedFindings: AuditFinding[],
   overbilledAmount: number,
   currency: CurrencyCode | string,
-  isCleared: boolean
+  isCleared: boolean,
+  sourceCurrency?: string
 ): { subject: string; bodyText: string } {
+  const loc = (val?: string | null) => localizeCurrencyText(val, sourceCurrency, String(currency));
   if (isCleared || (findings.length === 0 && (!overbilledAmount || overbilledAmount === 0))) {
     return {
       subject: "Awaiting Document or Preset Selection",
@@ -90,8 +93,8 @@ function buildGeneratedDraft(
     if (acceptedFindings.length > 0) {
       itemsBlock = acceptedFindings
         .map((f, i) => {
-          const cleanLang = cleanAmendmentLanguage(f.suggested_redline);
-          return `ARTICLE ${i + 1}: ${f.issue_title.toUpperCase()}\n• Clause Category: ${f.category}\n• Commercial Qualification: ${f.commercial_impact}\n• Agreed Amendment Language:\n${cleanLang}`;
+          const cleanLang = cleanAmendmentLanguage(loc(f.suggested_redline));
+          return `ARTICLE ${i + 1}: ${loc(f.issue_title).toUpperCase()}\n• Clause Category: ${f.category}\n• Commercial Qualification: ${loc(f.commercial_impact)}\n• Agreed Amendment Language:\n${cleanLang}`;
         })
         .join("\n\n");
     } else {
@@ -99,7 +102,7 @@ function buildGeneratedDraft(
         .slice(0, 3)
         .map(
           (f, i) =>
-            `ARTICLE ${i + 1}: ${f.issue_title}\n• Commercial Qualification: ${f.commercial_impact}\n• Required Adjustment: ${f.recommended_action}`
+            `ARTICLE ${i + 1}: ${loc(f.issue_title)}\n• Commercial Qualification: ${loc(f.commercial_impact)}\n• Required Adjustment: ${loc(f.recommended_action)}`
         )
         .join("\n\n");
     }
@@ -107,15 +110,15 @@ function buildGeneratedDraft(
     closing = `\nPlease confirm formal acceptance of these qualifications for incorporation as Schedule "E" (Commercial Rider) to the subcontract agreement prior to final countersignature.\n\nRespectfully,\nCommercial Director & Chief Estimator\nContracts & Risk Management Department`;
   } else if (module === "change_order") {
     generatedSubject = `Response to Variation Proposal & Scope Evaluation — ${projectName}`;
-    intro = `Dear Project Management Team,\n\nWe have audited the submitted Variation / Change Order Proposal for ${projectName} in accordance with the baseline Scope of Work (SOW Section 15.3) and contract markup ceilings. Our evaluation certifies the following contract adjustments:`;
+    intro = `Dear Project Management Team,\n\nWe have audited the submitted Variation / Change Order Proposal for ${projectName} in accordance with the baseline Scope of Work and contract markup ceilings. Our evaluation certifies the following contract adjustments:`;
 
     if (acceptedFindings.length > 0) {
       itemsBlock = acceptedFindings
         .map((f, i) => {
           const redlinePart = f.suggested_redline
-            ? `\n• Agreed Amendment Language:\n${cleanAmendmentLanguage(f.suggested_redline)}`
+            ? `\n• Agreed Amendment Language:\n${cleanAmendmentLanguage(loc(f.suggested_redline))}`
             : "";
-          return `ADJUSTMENT ${i + 1}: ${f.issue_title}\n• Contract Ground: ${f.commercial_impact}\n• Certified Revision: ${f.recommended_action}${redlinePart}`;
+          return `ADJUSTMENT ${i + 1}: ${loc(f.issue_title)}\n• Contract Ground: ${loc(f.commercial_impact)}\n• Certified Revision: ${loc(f.recommended_action)}${redlinePart}`;
         })
         .join("\n\n");
     } else {
@@ -132,7 +135,7 @@ function buildGeneratedDraft(
       itemsBlock = unaddressed
         .map(
           (f, i) =>
-            `DEFICIENCY ${i + 1}: ${f.issue_title}\n• Policy Gap: ${f.commercial_impact}\n• Required Endorsement: ${f.recommended_action}`
+            `DEFICIENCY ${i + 1}: ${loc(f.issue_title)}\n• Policy Gap: ${loc(f.commercial_impact)}\n• Required Endorsement: ${loc(f.recommended_action)}`
         )
         .join("\n\n");
     } else {
@@ -145,10 +148,10 @@ function buildGeneratedDraft(
     intro = `Dear Project Accountant & Commercial Controller,\n\nWe have completed our commercial schedule valuation for Payment Application #06 for ${projectName}.`;
 
     if (overbilledAmount > 0) {
-      itemsBlock = `1. Overbilling Adjustment: Line 05-200 (Metal Roof Decking) exceeds the approved scheduled value by ${formatCurrencyValue(
+      itemsBlock = `1. Overbilling Adjustment: Overbilled Schedule of Values line items exceed approved scheduled values by ${formatCurrencyValue(
         overbilledAmount,
         currency
-      )}. This line has been adjusted to certified field completion.\n2. Contract Retainage: 10% retainage withheld in accordance with General Conditions.\n3. Net Certified Payment: Certified for payment subject to receipt of executed partial statutory lien release.`;
+      )}. Affected lines have been adjusted to certified field completion.\n2. Contract Retainage: 10% retainage withheld in accordance with General Conditions.\n3. Net Certified Payment: Certified for payment subject to receipt of executed partial statutory lien release.`;
     } else {
       itemsBlock = `All Schedule of Values line items are certified as compliant with field milestone progress. 10% retainage withheld. Net certified amount approved for voucher issuance.`;
     }
@@ -176,6 +179,7 @@ export function PushbackCoPilot({
   pendingDirectorSignOffCount,
   isCleared = false,
   auditId,
+  sourceCurrency,
 }: PushbackCoPilotProps) {
   const [recipientRole, setRecipientRole] = useState<string>(
     initialDraft?.recipient || "Commercial Director — Main Contractor"
@@ -226,7 +230,8 @@ export function PushbackCoPilot({
       acceptedFindings,
       overbilledAmount,
       currency,
-      isCleared
+      isCleared,
+      sourceCurrency
     );
     setSubject(draft.subject);
     setBodyText(draft.bodyText);
@@ -239,6 +244,7 @@ export function PushbackCoPilot({
     currency,
     isCleared,
     isDirty,
+    sourceCurrency,
   ]);
 
   // Re-sync explicitly requested by user
@@ -250,12 +256,13 @@ export function PushbackCoPilot({
       acceptedFindings,
       overbilledAmount,
       currency,
-      isCleared
+      isCleared,
+      sourceCurrency
     );
     setSubject(draft.subject);
     setBodyText(draft.bodyText);
     setIsDirty(false);
-  }, [module, projectName, findings, acceptedFindings, overbilledAmount, currency, isCleared]);
+  }, [module, projectName, findings, acceptedFindings, overbilledAmount, currency, isCleared, sourceCurrency]);
 
   const handleCopy = () => {
     const fullText = `To: ${recipientRole} <${recipientEmail}>\nSubject: ${subject}\n\n${bodyText}`;

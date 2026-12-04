@@ -149,14 +149,43 @@ export const CURRENCY_LIST: { code: CurrencyCode; label: string; symbol: string 
   { code: "AUD", label: "AUD (A$)", symbol: "A$" },
 ];
 
-export function formatCurrencyValue(amount: number, currency: string = "USD"): string {
+export function getCurrencySymbol(currency: string = "USD"): string {
   const c = currency.toUpperCase().trim();
   const found = CURRENCY_LIST.find((item) => item.code === c);
-  const sym = found ? found.symbol : `${c} `;
+  return found ? found.symbol : `${c} `;
+}
+
+export function formatCurrencyValue(amount: number, currency: string = "USD"): string {
+  const sym = getCurrencySymbol(currency);
   return `${sym}${amount.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/**
+ * Formats risk figures inside preset/audit narrative strings into the active project currency
+ * when the user switches currencies (e.g. USD -> GBP, SAR, PKR, AED, EUR).
+ */
+export function localizeCurrencyText(
+  text: string | undefined | null,
+  sourceCurrency: string | undefined,
+  targetCurrency: string
+): string {
+  if (!text) return "";
+  const src = (sourceCurrency || "USD").toUpperCase().trim();
+  const tgt = (targetCurrency || "USD").toUpperCase().trim();
+  if (src === tgt) return text;
+
+  const targetSym = getCurrencySymbol(tgt);
+  if (src === "USD") return text.replace(/\$(?=\d)/g, targetSym);
+  if (src === "GBP") return text.replace(/£(?=\d)/g, targetSym);
+  if (src === "EUR") return text.replace(/€(?=\d)/g, targetSym);
+  if (src === "AUD") return text.replace(/A\$(?=\d)/g, targetSym);
+  if (src === "AED") return text.replace(/AED\s+(?=\d)/g, targetSym);
+  if (src === "SAR") return text.replace(/SAR\s+(?=\d)/g, targetSym);
+  if (src === "PKR") return text.replace(/(?:PKR|Rs)\s+(?=\d)/g, targetSym);
+  return text;
 }
 
 // ==============================================================================

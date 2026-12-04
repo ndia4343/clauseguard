@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { PayAppAuditResult, SOVLineItem, UserRole } from "@/lib/types";
-import { formatCurrencyValue } from "@/lib/constructionPresets";
+import { formatCurrencyValue, localizeCurrencyText } from "@/lib/constructionPresets";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -34,6 +34,10 @@ export function SOVTable({
   activeRole = "commercial_director",
 }: SOVTableProps) {
   const [filterOverbilledOnly, setFilterOverbilledOnly] = useState<boolean>(false);
+
+  useEffect(() => {
+    setFilterOverbilledOnly(false);
+  }, [payAppData.audit_id, isCleared]);
 
   const activeCurrency = currency || payAppData.currency || "USD";
   const lines = payAppData.line_item_variances || [];
@@ -168,7 +172,7 @@ export function SOVTable({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="text-[10px] font-mono uppercase font-bold tracking-wider">
-                DuckDB SQL Audit
+                SOV Variance Audit
               </span>
               <span
                 className={`text-[9.5px] font-mono font-bold px-1.5 py-0.2 rounded uppercase border ${
@@ -239,8 +243,8 @@ export function SOVTable({
             <h4 className="text-xs font-bold font-mono uppercase tracking-wider text-charcoal-900">
               AIA G702 / G703 Schedule of Values Variance Table
             </h4>
-            <span className="text-[9.5px] font-mono text-stone-500 bg-stone-100 px-1.5 py-0.2 rounded border border-stone-200">
-              DuckDB SQL
+            <span className="text-[9.5px] font-mono text-stone-500 bg-stone-100 px-1.5 py-0.5 rounded border border-stone-200">
+              Draw #{String(payAppData.application_number).padStart(2, "0")}
             </span>
           </div>
 
@@ -305,7 +309,7 @@ export function SOVTable({
                       <div className="truncate">{line.description}</div>
                       {line.variance_notes && (
                         <div className="text-[9.5px] text-crimson-700 font-mono truncate">
-                          {line.variance_notes}
+                          {localizeCurrencyText(line.variance_notes, payAppData.currency, activeCurrency)}
                         </div>
                       )}
                     </td>
@@ -376,10 +380,25 @@ export function SOVTable({
         <div className="p-3 bg-stone-50 border-t border-stone-200 text-xs text-charcoal-700 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="font-bold text-charcoal-900 font-mono shrink-0">
-              Audit Finding:
+              Billing Summary:
             </span>
             <span className="text-stone-600 font-sans">
-              Line 05-200 exceeds scheduled value by {formatCurrencyValue(payAppData.overbilled_amount || 25000, activeCurrency)}. Recommend issuing certified payment for {formatCurrencyValue(payAppData.net_payment_recommended || 102500, activeCurrency)} subject to receipt of executed partial lien waiver.
+              {isOverbilled
+                ? `Overbilled variance of ${formatCurrencyValue(
+                    payAppData.overbilled_amount ?? 0,
+                    activeCurrency
+                  )} flagged. Recommend issuing certified net payment of ${formatCurrencyValue(
+                    payAppData.net_payment_recommended ?? 0,
+                    activeCurrency
+                  )} ${
+                    hasLienWaiver
+                      ? "with conditional partial lien waiver verified."
+                      : "subject to receipt of executed partial lien waiver."
+                  }`
+                : `All Schedule of Values line items are within contract caps. Certified net payment of ${formatCurrencyValue(
+                    payAppData.net_payment_recommended ?? 0,
+                    activeCurrency
+                  )} recommended.`}
             </span>
           </div>
           <span className="text-[10px] font-mono text-stone-500 shrink-0">

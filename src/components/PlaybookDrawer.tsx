@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { PlaybookSettings, CurrencyCode, UserRole } from "@/lib/types";
-import { formatCurrencyValue } from "@/lib/constructionPresets";
+import { formatCurrencyValue, getCurrencySymbol } from "@/lib/constructionPresets";
 import {
   X,
   Sliders,
@@ -282,7 +282,7 @@ export function PlaybookDrawer({
 
               <div>
                 <label className="text-[10px] text-stone-600 block mb-1">
-                  General Liability Per Occurrence
+                  General Liability Per Occurrence ({getCurrencySymbol(currency).trim()})
                 </label>
                 <input
                   type="number"
@@ -296,7 +296,7 @@ export function PlaybookDrawer({
 
               <div>
                 <label className="text-[10px] text-stone-600 block mb-1">
-                  Umbrella / Excess Liability
+                  Umbrella / Excess Liability ({getCurrencySymbol(currency).trim()})
                 </label>
                 <input
                   type="number"

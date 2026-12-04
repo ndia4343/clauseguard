@@ -223,7 +223,7 @@ export function NavigationHeader({
             type="file"
             ref={fileInputRef}
             onChange={onFileUpload}
-            accept=".pdf,.docx,.txt"
+            accept=".pdf,.docx,.txt,.csv"
             className="hidden"
           />
 

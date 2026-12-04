@@ -8,7 +8,8 @@ import {
   ConstructionAuditResponse,
   UserRole,
 } from "@/lib/types";
-import { formatCurrencyValue } from "@/lib/constructionPresets";
+import { formatCurrencyValue, getCurrencySymbol, localizeCurrencyText } from "@/lib/constructionPresets";
+import { getExposureBand, EXPOSURE_BAND_LABELS } from "./RiskMatrix3x3";
 import {
   Check,
   CheckCircle2,
@@ -35,6 +36,7 @@ interface ClauseAuditFeedProps {
   module: WorkflowModule;
   currency: CurrencyCode | string;
   baselineScopeText?: string;
+  baselineScopeTitle?: string;
   onToggleRedline: (findingId: string) => void;
   activeRole?: UserRole;
   onDirectorSignOff?: (findingId: string) => void;
@@ -44,6 +46,8 @@ interface ClauseAuditFeedProps {
   isCleared?: boolean;
   onUpdateRedline?: (findingId: string, customRedline: string) => void;
   onResetRedline?: (findingId: string) => void;
+  matrixFilter?: { severity: string; exposure: string } | null;
+  onClearMatrixFilter?: () => void;
 }
 
 function formatHouseRule(rule?: string): string | null {
@@ -74,6 +78,7 @@ export function ClauseAuditFeed({
   module,
   currency,
   baselineScopeText,
+  baselineScopeTitle,
   onToggleRedline,
   activeRole = "commercial_director",
   onDirectorSignOff,
@@ -83,6 +88,8 @@ export function ClauseAuditFeed({
   isCleared = false,
   onUpdateRedline,
   onResetRedline,
+  matrixFilter = null,
+  onClearMatrixFilter,
 }: ClauseAuditFeedProps) {
   const [showBaselineSOW, setShowBaselineSOW] = useState<boolean>(false);
   const [filterSeverity, setFilterSeverity] = useState<string>("ALL");
@@ -108,6 +115,13 @@ export function ClauseAuditFeed({
   ];
 
   const filteredFindings = findings.filter((f) => {
+    // 0. 3x3 Exposure Grid cell filter (when active)
+    if (matrixFilter && matrixFilter.severity && matrixFilter.exposure) {
+      if (f.accepted || f.director_signed_off) return false;
+      if (f.severity !== matrixFilter.severity) return false;
+      if (getExposureBand(f.financial_exposure) !== matrixFilter.exposure) return false;
+    }
+
     // 1. Severity filter
     if (filterSeverity !== "ALL" && f.severity !== filterSeverity) {
       return false;
@@ -257,7 +271,7 @@ export function ClauseAuditFeed({
                 ) : (
                   <XCircle className="w-3.5 h-3.5 text-crimson-600" />
                 )}
-                <span>GL $2M Min Limit</span>
+                <span>GL {getCurrencySymbol(currency)}2M Min Limit</span>
               </div>
               <div className="flex items-center gap-1.5 font-mono text-[11px]">
                 {auditData.workflow_metrics.workers_comp_active ? (
@@ -301,7 +315,7 @@ export function ClauseAuditFeed({
                   Reference Baseline
                 </span>
                 <span className="text-xs font-semibold text-charcoal-900">
-                  Executed Baseline Scope of Work (SOW Section 15.3 & Schedule C)
+                  {baselineScopeTitle || "Executed Baseline Scope of Work (Base SOW)"}
                 </span>
               </div>
             </div>
@@ -391,16 +405,30 @@ export function ClauseAuditFeed({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-stone-500">
+            {matrixFilter && matrixFilter.severity && matrixFilter.exposure && (
+              <button
+                type="button"
+                onClick={() => onClearMatrixFilter && onClearMatrixFilter()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1E2022] text-[#F7F5F2] text-[10px] font-mono font-semibold hover:bg-[#2A2D30] transition-colors"
+                title="Clear Exposure Grid filter"
+              >
+                <span>
+                  Grid: {matrixFilter.severity} ({EXPOSURE_BAND_LABELS[matrixFilter.exposure] || matrixFilter.exposure})
+                </span>
+                <X className="w-2.5 h-2.5 text-[#DFB13B]" />
+              </button>
+            )}
             <span>
               {filteredFindings.length} of {findings.length} provision{findings.length === 1 ? "" : "s"}
             </span>
-            {(filterSeverity !== "ALL" || selectedCategory !== "ALL" || searchQuery) && (
+            {(filterSeverity !== "ALL" || selectedCategory !== "ALL" || searchQuery || Boolean(matrixFilter?.severity)) && (
               <button
                 type="button"
                 onClick={() => {
                   setFilterSeverity("ALL");
                   setSelectedCategory("ALL");
                   setSearchQuery("");
+                  if (onClearMatrixFilter) onClearMatrixFilter();
                 }}
                 className="text-amber-800 hover:text-amber-950 font-semibold underline"
               >
@@ -456,6 +484,7 @@ export function ClauseAuditFeed({
                 setFilterSeverity("ALL");
                 setSelectedCategory("ALL");
                 setSearchQuery("");
+                if (onClearMatrixFilter) onClearMatrixFilter();
               }}
               className="text-xs font-mono text-amber-800 hover:text-amber-950 underline font-bold"
             >
@@ -539,7 +568,7 @@ export function ClauseAuditFeed({
                     )}
 
                     <h4 className="text-xs font-bold text-charcoal-900 truncate">
-                      {finding.issue_title}
+                      {localizeCurrencyText(finding.issue_title, auditData.currency, currency)}
                     </h4>
                   </div>
 
@@ -650,7 +679,13 @@ export function ClauseAuditFeed({
                       <strong className="text-charcoal-900 font-semibold mr-1">
                         Commercial Risk:
                       </strong>
-                      <span>{finding.commercial_impact || finding.commercial_risk_analysis}</span>
+                      <span>
+                        {localizeCurrencyText(
+                          finding.commercial_impact || finding.commercial_risk_analysis,
+                          auditData.currency,
+                          currency
+                        )}
+                      </span>
                     </div>
 
                     {houseRule && (
@@ -758,7 +793,13 @@ export function ClauseAuditFeed({
                             )}
                           </div>
                         </div>
-                        <SafeRedlineView redlineText={finding.suggested_redline} />
+                        <SafeRedlineView
+                          redlineText={localizeCurrencyText(
+                            finding.suggested_redline,
+                            auditData.currency,
+                            currency
+                          )}
+                        />
                       </div>
                     )
                   )}
@@ -766,7 +807,7 @@ export function ClauseAuditFeed({
                   {/* Footer Row: Action & Maker-Checker Approval Gate */}
                   <div className="pt-1 flex items-center justify-between gap-2">
                     <span className="text-[10.5px] text-stone-500 truncate">
-                      {finding.recommended_action}
+                      {localizeCurrencyText(finding.recommended_action, auditData.currency, currency)}
                     </span>
 
                     {/* Role-Based Maker-Checker Action Logic */}
